@@ -1,0 +1,222 @@
+// Saving a folder with an upload token: what `pailsafe save`
+// and `pailsafe check` run. Sends every file that changed since its
+// last run, encrypted and sealed to the owner's key; it can't list, read or
+// delete anything in Pail. What it sent is remembered in a small file on this
+// computer, so an unchanged file is never sent twice, and so it can say what
+// isn't saved yet: Pail itself wouldn't tell it.
+
+import { createContentHasher } from "./crypto";
+import { BLANK_PNG, createDepositClient, depositFiles, FileChangedError, fetchPut, PailApiError, parseUploadToken, type SourceFile } from "./upload";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { mapLimit, scanFolder, type SyncedFile } from "./folder";
+
+/** Pail refuses anything bigger (1 TB). */
+export const MAX_FILE_BYTES = 1024 ** 4;
+
+const readChunks = (path: string) => Readable.toWeb(createReadStream(path, { highWaterMark: 1024 * 1024 })) as ReadableStream<Uint8Array>;
+
+async function contentHash(path: string) {
+  const hasher = await createContentHasher();
+  for await (const chunk of readChunks(path) as unknown as AsyncIterable<Uint8Array>) hasher.update(chunk);
+  return hasher.digest();
+}
+
+const ROOM_TO_LEAVE = 1024 ** 3;
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Hands `use` a copy of a file that's being written to, as it was at one moment:
+ * copying takes far less time than uploading, and the file has to read the same
+ * after the copy was made as the copy does. Null if it never held still. Not with
+ * copyFile: on Windows that keeps the program the file belongs to from writing to it.
+ */
+async function withSteadyCopy<T>(path: string, use: (copy: { path: string; size: number; hash: string }) => Promise<T>): Promise<T | null> {
+  const dir = await mkdtemp(join(tmpdir(), "pailsafe-"));
+  try {
+    const { bavail, bsize } = await statfs(dir);
+    if (bavail * bsize < (await stat(path)).size + ROOM_TO_LEAVE) throw new Error("it's being written to, and there isn't enough free disk space to copy it first");
+    const copy = join(dir, "copy");
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await pipeline(createReadStream(path), createWriteStream(copy, { mode: 0o600 }));
+      const hash = await contentHash(copy);
+      if ((await contentHash(path)) === hash) return await use({ path: copy, size: (await stat(copy)).size, hash });
+      await pause(250 * attempt);
+    }
+    return null;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Where the last run's hashes are kept for a folder, unless given. Outside the folder, so it's never uploaded itself. */
+export async function defaultStatePath(folder: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(resolve(folder)));
+  const id = [...new Uint8Array(digest).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pail", `deposit-${id}.json`);
+}
+
+interface State {
+  /** Whose Pail the files went to: the owner's public key. For anyone else's, nothing has been saved yet. */
+  owner: string;
+  files: Record<string, { hash: string; stamp: string }>;
+  savedAt?: string;
+}
+
+async function readState(path: string, owner: string): Promise<State> {
+  const raw = JSON.parse(await readFile(path, "utf8").catch(() => "{}")) as State | Record<string, string>;
+  if ("files" in raw && typeof raw.files === "object") return (raw as State).owner === owner ? (raw as State) : { owner, files: {} };
+  // Before it said whose, it was a plain list of names and hashes.
+  return { owner, files: Object.fromEntries(Object.entries(raw as Record<string, string>).map(([name, hash]) => [name, { hash, stamp: "" }])) };
+}
+
+interface FolderOptions {
+  folder: string;
+  token: string;
+  /** Put in front of every path in Pail, e.g. "dragonwilds", so files from different machines don't mix. */
+  prefix?: string;
+  statePath?: string;
+}
+
+interface Checked extends SyncedFile {
+  /** Its path in Pail. */
+  name: string;
+  hash: string;
+}
+
+/** Reads the folder and works out what isn't in Pail yet. */
+async function compare({ folder, token, prefix = basename(resolve(folder)), statePath }: FolderOptions) {
+  const info = await stat(folder).catch(() => null);
+  if (!info) throw new Error(`There's no folder at ${resolve(folder)}`);
+  if (!info.isDirectory()) throw new Error(`${resolve(folder)} is a file. Give the folder it's in.`);
+  const path = statePath ?? (await defaultStatePath(folder));
+  const state = await readState(path, Buffer.from(parseUploadToken(token).publicKey).toString("base64url"));
+  const unreadable: { path: string; reason: string }[] = [];
+  const files = await scanFolder(folder, (p, reason) => unreadable.push({ path: p, reason }));
+  const checked = await mapLimit(files, 8, async (f): Promise<Checked | null> => {
+    const name = prefix ? `${prefix}/${f.path}` : f.path;
+    if (f.size > MAX_FILE_BYTES) {
+      unreadable.push({ path: f.path, reason: "too big for Pail" });
+      return null;
+    }
+    const known = state.files[name];
+    if (known && known.stamp === f.stamp) return { ...f, name, hash: known.hash };
+    try {
+      return { ...f, name, hash: await contentHash(f.absolute) };
+    } catch (err) {
+      unreadable.push({ path: f.path, reason: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  });
+  const readable = checked.filter((f): f is Checked => f !== null);
+  return { state, statePath: path, scanned: files.length, readable, unreadable, fresh: readable.filter((f) => state.files[f.name]?.hash !== f.hash) };
+}
+
+export interface FolderCheck {
+  files: number;
+  /** Changed or new since they were last saved from this computer. */
+  unsaved: string[];
+  unreadable: { path: string; reason: string }[];
+  savedAt: string | null;
+}
+
+/** Whether everything in the folder has been saved, going by what this computer sent. Sends nothing. */
+export async function checkFolder(options: FolderOptions): Promise<FolderCheck> {
+  const { state, scanned, fresh, unreadable } = await compare(options);
+  return { files: scanned, unsaved: fresh.map((f) => f.path), unreadable, savedAt: state.savedAt ?? null };
+}
+
+export interface DepositProgress {
+  (event: { type: "checked"; fresh: number; unchanged: number } | { type: "uploaded"; files: number; of: number; bytes: number } | { type: "failed"; path: string; reason: string }): void;
+}
+
+/** Answers that would be the same for every file after this one: the token, the account or its room. */
+const stops = (err: unknown): err is PailApiError => err instanceof PailApiError && [401, 402, 403, 409, 413].includes(err.status);
+
+export async function depositFolder(
+  options: FolderOptions & {
+    baseUrl: string;
+    fetch?: typeof fetch;
+    progress?: DepositProgress;
+    /** Files per upload call. */
+    batch?: number;
+  },
+) {
+  const { token, baseUrl, progress = () => {}, batch = 20 } = options;
+  const { state, statePath, scanned, readable, unreadable, fresh } = await compare(options);
+  const dep = createDepositClient({ baseUrl, token, fetch: options.fetch });
+  for (const u of unreadable) progress({ type: "failed", ...u });
+  progress({ type: "checked", fresh: fresh.length, unchanged: readable.length - fresh.length });
+
+  let uploaded = 0;
+  let bytes = 0;
+  let failed = unreadable.length;
+  let stopped: string | null = null;
+  const saveState = async () => {
+    await mkdir(dirname(statePath), { recursive: true });
+    await writeFile(`${statePath}.tmp`, JSON.stringify(state, null, 1));
+    await rename(`${statePath}.tmp`, statePath);
+  };
+  const groups: Checked[][] = [];
+  for (let i = 0; i < fresh.length; i += batch) groups.push(fresh.slice(i, i + batch));
+  for (let group = groups.shift(); group; group = groups.shift()) {
+    const send = (from: { path: string; size: number; hash: string; file: Checked }[]) =>
+      depositFiles(
+        dep,
+        fetchPut(dep.fetch),
+        from.map(
+          ({ path, size, hash, file }): SourceFile => ({
+            originalBytes: size,
+            open: () => readChunks(path),
+            preview: BLANK_PNG,
+            thumb: BLANK_PNG,
+            fingerprint: "",
+            contentHash: hash,
+            meta: { name: basename(file.path), path: file.name, type: "application/octet-stream", kind: "other", modifiedAt: file.modifiedAt.toISOString() },
+          }),
+        ),
+      );
+    try {
+      try {
+        await send(group.map((f) => ({ path: f.absolute, size: f.size, hash: f.hash, file: f })));
+        for (const f of group) state.files[f.name] = { hash: f.hash, stamp: f.stamp };
+      } catch (err) {
+        const [file] = group;
+        if (!(err instanceof FileChangedError) || !file || group.length > 1) throw err;
+        const sent = await withSteadyCopy(file.absolute, async (copy) => {
+          await send([{ ...copy, file }]);
+          return copy.hash;
+        });
+        if (!sent) throw new Error("it kept changing while it was being saved. If it's a database, save an export of it instead");
+        // No stamp: the file has moved on, so the next run has to read it again.
+        state.files[file.name] = { hash: sent, stamp: "" };
+      }
+      await saveState();
+      uploaded += group.length;
+      bytes += group.reduce((n, f) => n + f.size, 0);
+      progress({ type: "uploaded", files: uploaded, of: fresh.length, bytes });
+    } catch (err) {
+      if (stops(err)) {
+        stopped = err.message;
+        failed += fresh.length - uploaded - (failed - unreadable.length);
+        break;
+      }
+      // One file that won't go shouldn't keep the others in its group from going.
+      if (group.length > 1) {
+        groups.unshift(...group.map((f) => [f]));
+        continue;
+      }
+      failed++;
+      progress({ type: "failed", path: group[0]!.path, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  // Files that weren't sent because they hadn't changed still get their new stamp, so the next run needn't read them.
+  for (const f of readable) if (state.files[f.name]?.hash === f.hash) state.files[f.name] = { hash: f.hash, stamp: f.stamp };
+  if (failed === 0) state.savedAt = new Date().toISOString();
+  await saveState();
+  return { scanned, uploaded, unchanged: readable.length - fresh.length, failed, bytes, stopped };
+}

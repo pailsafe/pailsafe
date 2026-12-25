@@ -1,0 +1,63 @@
+{
+  "name": "pailsafe",
+  "version": "0.1.2",
+  "private": true,
+  "mcpName": "io.github.pailsafe/pailsafe",
+  "description": "Encrypted folder backups that AI agents can add to but can't read, change or delete.",
+  "keywords": [
+    "backup",
+    "ai-agent",
+    "mcp",
+    "mcp-server",
+    "claude-code",
+    "codex",
+    "append-only",
+    "write-only",
+    "immutable-backup",
+    "end-to-end-encryption",
+    "undo",
+    "safety",
+    "pi-package"
+  ],
+  "homepage": "https://pailsafe.com/agents/setup",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pailsafe/pailsafe.git"
+  },
+  "bugs": "https://github.com/pailsafe/pailsafe/issues",
+  "license": "MIT",
+  "author": "Pail (https://pailsafe.com)",
+  "type": "module",
+  "exports": {
+    "./config": "./src/config.ts",
+    "./crypto": "./src/crypto.ts",
+    "./folder": "./src/folder.ts",
+    "./program": "./src/pailsafe.ts",
+    "./save": "./src/save.ts",
+    "./upload": "./src/upload.ts"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs && node --test test/*.test.mjs",
+    "typecheck": "tsc -p ."
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "pi": {
+    "skills": [
+      "./skills"
+    ]
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "libsodium-wrappers-sumo": "0.8.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/libsodium-wrappers-sumo": "0.8.2",
+    "@types/node": "24.13.4",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  }
+}
