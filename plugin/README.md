@@ -2,8 +2,12 @@
 
 ![Pail](./logo.png)
 
-Private storage for you and your AIs, in two parts:
+Claude carries on where the last session stopped, on any of your computers, and your files stay yours:
 
+- **Notes that carry on.** When a session stops, a short note is left on its project: what you asked and where Claude got to.
+  The next session reads it when it starts. It works from the first minute, with no account. Connect Pail and it works
+  between your computers, and for Codex and other AIs too. The notes move, the project's own files don't: keep those in Git,
+  or have Claude put them in your AI folder.
 - **An AI folder.** Files you and all of your AIs share. Start something in Claude Code and go on with it in Codex or on
   another computer, or put a file there yourself for Claude to use. Any AI you connect can find, open and save files there.
   None of them can delete one, and saving over a file keeps the earlier version for 30 days.
@@ -21,8 +25,8 @@ https://pailsafe.com/pricing
 
 Then ask Claude to connect Pail. A page opens in your browser: sign in or make an account, and press Connect. Then try:
 
-- "Save these notes in my AI folder"
-- "What was I working on? Look in my AI folder"
+- Stop for the day. Tomorrow, start Claude in the same project and say "carry on"
+- "Save this report in my AI folder"
 - "Protect my Photos folder"
 
 You need [Node.js](https://nodejs.org) 22 or newer. It works in Claude Code, and in Cowork when the session runs on your
@@ -30,9 +34,13 @@ own computer.
 
 ## What it runs
 
-- `pailsafe.mjs mcp`: the tools `list_files`, `open_file`, `download_file`, `save_file`, `check_copy`, `save_copy`,
-  `protect_folder` and `connect`.
-- `hooks/guard.mjs`: when a session starts, and before each shell command and file edit. Until you protect a folder it
+- `pailsafe.mjs mcp`: the tools `list_files`, `open_file`, `download_file`, `save_file`, `read_notes`, `leave_note`,
+  `check_copy`, `save_copy`, `protect_folder` and `connect`.
+- `hooks/guard.mjs`, for the notes: when a session starts, when you send a message, and after each answer. The note is made
+  of what was said, without asking a model for anything. What looks like a password or a key is left out, which can't
+  catch everything. You're told about notes when your first session starts, and nothing is written down before that. To have
+  none, and delete what was noted on this computer: `npx pailsafe notes off`.
+- `hooks/guard.mjs`, for your folders: when a session starts, and before each shell command and file edit. Until you protect a folder it
   reads one small settings file and stops. After that it saves what changed in the folders you chose, if the command could
   touch them. If the copy can't be made, it asks you before a command that deletes, moves or overwrites. It never approves
   a command, and it doesn't send your commands anywhere.
@@ -48,10 +56,11 @@ Only to pailsafe.com and the storage addresses it hands out (Amazon S3 and Cloud
 
 - the files you or Claude save, encrypted, and their sizes
 - their names, folders and dates, and which AI saved a file, encrypted
+- once you've connected: the notes on your sessions, as files in your AI folder, encrypted the same way
 - a code that's the same for each version of a file, so old versions can be cleared. It says nothing about the name.
 
 There's no telemetry. On your computer, it keeps its keys and the list of folders you protect in `~/.config/pail`, and
-what it has already sent in `~/.local/state/pail`. The key to the AI folder opens that folder and nothing else in your Pail.
+the notes and what it has already sent in `~/.local/state/pail`. The key to the AI folder opens that folder and nothing else in your Pail.
 The key for copies only adds. You can stop either one at https://pailsafe.com, under Backups & agents.
 
 ## Privacy policy

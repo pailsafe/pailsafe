@@ -1,8 +1,8 @@
 {
   "name": "pailsafe",
   "displayName": "Pail",
-  "version": "0.2.0",
-  "description": "Private storage your AIs share, and copies of your folders they can't delete. Encrypted, 5 GB free.",
+  "version": "0.3.0",
+  "description": "Your AIs carry on where the last one stopped, in one private folder they share. Encrypted.",
   "author": {
     "name": "Pail",
     "url": "https://pailsafe.com"
@@ -15,6 +15,7 @@
     "files",
     "backup",
     "handoff",
+    "memory",
     "encryption",
     "undo"
   ],

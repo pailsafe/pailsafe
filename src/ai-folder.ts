@@ -98,16 +98,17 @@ export function createFolderClient(options: { baseUrl: string; folderKey: string
   return {
     libraryId,
 
-    /** Every version of every file, newest first. */
-    async list(): Promise<FolderFile[]> {
+    /** Every version of every file, newest first. Or of the file at this path, of those an AI saved there. */
+    async list(only?: string): Promise<FolderFile[]> {
       const files: FolderFile[] = [];
+      const series: Record<string, string> = only === undefined ? {} : { series: await seriesIn(key, only) };
       let cursor: string | null = null;
       do {
-        const page: { items: Listed[]; nextCursor: string | null } = await call(`/items?${new URLSearchParams({ libraryId, limit: "1000", thumbs: "exclude", ...(cursor ? { cursor } : {}) })}`);
+        const page: { items: Listed[]; nextCursor: string | null } = await call(`/items?${new URLSearchParams({ libraryId, limit: "1000", thumbs: "exclude", ...series, ...(cursor ? { cursor } : {}) })}`);
         for (const item of page.items) {
           // One that doesn't open (damaged, say) shouldn't hide the rest.
           const about = await describe(item).catch(() => null);
-          if (about) files.push({ ...about, by: item.byAgent === false ? null : (about.by ?? "an AI that gave no name"), id: item.id, bytes: item.originalBytes, savedAt: new Date(item.archivedAt), archived: item.tier === "sealed", wrappedFileKey: fromB64(item.wrappedFileKey) });
+          if (about && (only === undefined || about.path === only)) files.push({ ...about, by: item.byAgent === false ? null : (about.by ?? "an AI that gave no name"), id: item.id, bytes: item.originalBytes, savedAt: new Date(item.archivedAt), archived: item.tier === "sealed", wrappedFileKey: fromB64(item.wrappedFileKey) });
         }
         cursor = page.nextCursor;
       } while (cursor);

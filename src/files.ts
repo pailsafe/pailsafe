@@ -6,10 +6,11 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createFolderClient, newest, type FolderFile, type FolderSource } from "./ai-folder";
+import { createFolderClient, newest, type FolderClient, type FolderFile, type FolderSource } from "./ai-folder";
 import { folderKey, Problem, server } from "./config";
-import { concat, createContentHasher } from "./crypto";
-import { contentHash, MAX_FILE_BYTES, readChunks, withSteadyCopy } from "./save";
+import { concat, contentHashOf } from "./crypto";
+import { mapLimit, scanFolder } from "./folder";
+import { contentHash, MAX_FILE_BYTES, readChunks, stops, withSteadyCopy } from "./save";
 import { FileChangedError, safePath } from "./upload";
 
 /** Most text to hand over at once: about 15,000 tokens. */
@@ -59,6 +60,8 @@ function asText(bytes: Uint8Array) {
   }
 }
 
+const KEPT_CHANGING = "It kept changing while it was being saved. If it's a database, save an export of it instead.";
+
 export type Shown = { about: string } & ({ text: string } | { image: { data: string; type: string } } | { neither: true });
 
 /**
@@ -84,7 +87,60 @@ export function openFolder(by: () => string) {
     if (file.archived) throw new Problem(`${wanted} is in deep archive. Its owner has to bring it back up in Pail first, which takes hours.`);
     return { folder, file, isNewest: file === versions[0] };
   };
+  /** Encrypts and saves a file that's on this computer. Its id there, or null if it kept changing. */
+  const sendLocal = async (folder: FolderClient, path: string, local: { path: string; size: number; hash: string; modifiedAt: Date }) => {
+    const send = (from: Pick<FolderSource, "open" | "bytes" | "contentHash">) => folder.save({ ...from, path, by: by(), modifiedAt: local.modifiedAt });
+    try {
+      return await send({ bytes: local.size, contentHash: local.hash, open: () => readChunks(local.path) });
+    } catch (err) {
+      if (!(err instanceof FileChangedError)) throw err;
+      return withSteadyCopy(local.path, (copy) => send({ bytes: copy.size, contentHash: copy.hash, open: () => readChunks(copy.path) }));
+    }
+  };
   const about = (f: FolderFile, isNewest: boolean) => `${f.path}, ${size(f.bytes)}, ${saidBy(f)} on ${utc(f.savedAt)}${isNewest ? "" : " (an earlier version)"}`;
+
+  /** A whole folder from this computer. What's there already and the same isn't sent again, so one that was cut short can be run again. */
+  const saveAll = async (local: string, target: string, replace: boolean) => {
+    const failed: string[] = [];
+    const files = await scanFolder(local, (path, reason) => failed.push(`${path}: ${reason}`));
+    if (files.length === 0) throw new Problem(`There's nothing to save in ${local}.`);
+    const folder = await client();
+    const there = new Map(newest(await folder.list()).map((f) => [f.path, f]));
+    const differ: string[] = [];
+    let [saved, bytes, same] = [0, 0, 0];
+    let stopped: Error | null = null;
+    /** Two names can come out the same: Pail leaves out spaces around one. */
+    const taken = new Map<string, string>();
+    await mapLimit(files, 4, async (f) => {
+      if (stopped) return;
+      const path = safePath(`${target}/${f.path}`)!;
+      if (taken.has(path)) return void failed.push(`${f.path}: it would have the same name there as ${taken.get(path)}`);
+      taken.set(path, f.path);
+      const before = there.get(path);
+      try {
+        const hash = await contentHash(f.absolute);
+        if (before?.contentHash === hash) return void same++;
+        if (before && !replace && seen.get(path) !== before.id) return void differ.push(path);
+        const id = await sendLocal(folder, path, { path: f.absolute, size: f.size, hash, modifiedAt: f.modifiedAt });
+        if (!id) return void failed.push(`${f.path}: ${KEPT_CHANGING}`);
+        seen.set(path, id);
+        saved++;
+        bytes += f.size;
+      } catch (err) {
+        if (stops(err)) stopped = err;
+        else failed.push(`${f.path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+    const some = (paths: string[]) => `${paths.slice(0, 10).join("\n")}${paths.length > 10 ? `\nand ${paths.length - 10} more` : ""}`;
+    const said = [
+      `Saved ${plural(saved)} in ${target}, ${size(bytes)}.${same ? ` ${plural(same)} ${same === 1 ? "was" : "were"} there already.` : ""}`,
+      ...(differ.length ? [`${plural(differ.length)} left alone, because there's a different one in the folder. Save with replace to put yours in its place; the earlier version is kept.\n${some(differ)}`] : []),
+      ...(failed.length ? [`${plural(failed.length)} NOT saved:\n${some(failed)}`] : []),
+      ...(stopped ? [`Then it stopped: ${(stopped as Error).message} Run it again to save the rest: what's there isn't sent twice.`] : []),
+    ].join("\n");
+    if (failed.length || stopped) throw new Problem(said);
+    return said;
+  };
 
   return {
     async list({ within, name, versions = false }: { within?: string; name?: string; versions?: boolean } = {}) {
@@ -144,7 +200,8 @@ export function openFolder(by: () => string) {
       const target = safePath(path ?? (local ? basename(local) : ""));
       if (!target) throw new Problem("What should it be called? Give a path, like plans/launch.md");
       const info = local ? await stat(local).catch(() => null) : null;
-      if (local && !info?.isFile()) throw new Problem(info ? `${local} is a folder. Save its files one at a time, or use save_copy for a backup of all of it.` : `There's no file at ${local}.`);
+      if (local && info?.isDirectory()) return saveAll(local, target, replace);
+      if (local && !info?.isFile()) throw new Problem(`There's no file at ${local}.`);
 
       const folder = await client();
       const all = await folder.list();
@@ -154,7 +211,7 @@ export function openFolder(by: () => string) {
       const bytes = text === undefined ? null : new TextEncoder().encode(text);
       if ((bytes?.length ?? info!.size) === 0) throw new Problem("It's empty, so there's nothing to save.");
       if (info && info.size > MAX_FILE_BYTES) throw new Problem("It's too big for Pail.");
-      const hash = bytes ? await hashOf(bytes) : await contentHash(local!);
+      const hash = bytes ? await contentHashOf(bytes) : await contentHash(local!);
       if (latest?.contentHash === hash) {
         seen.set(target, latest.id);
         return `${target} is already saved, exactly like this.`;
@@ -163,19 +220,10 @@ export function openFolder(by: () => string) {
         throw new Problem(`${target} is already in the folder, ${saidBy(latest)} on ${utc(latest.savedAt)}, and you haven't opened that version. Open it first so nothing in it is lost, or save with replace if you mean to put yours in its place.`);
       }
 
-      const send = (from: Pick<FolderSource, "open" | "bytes" | "contentHash">) => folder.save({ ...from, path: target, by: by(), modifiedAt: info?.mtime ?? new Date() });
-      let id: string;
-      if (bytes) id = await send({ bytes: bytes.length, contentHash: hash, open: () => new Blob([bytes as BlobPart]).stream() as ReadableStream<Uint8Array> });
-      else {
-        try {
-          id = await send({ bytes: info!.size, contentHash: hash, open: () => readChunks(local!) });
-        } catch (err) {
-          if (!(err instanceof FileChangedError)) throw err;
-          const sent = await withSteadyCopy(local!, (copy) => send({ bytes: copy.size, contentHash: copy.hash, open: () => readChunks(copy.path) }));
-          if (!sent) throw new Problem("It kept changing while it was being saved. If it's a database, save an export of it instead.");
-          id = sent;
-        }
-      }
+      const id = bytes
+        ? await folder.save({ path: target, by: by(), modifiedAt: new Date(), bytes: bytes.length, contentHash: hash, open: () => new Blob([bytes as BlobPart]).stream() as ReadableStream<Uint8Array> })
+        : await sendLocal(folder, target, { path: local!, size: info!.size, hash, modifiedAt: info!.mtime });
+      if (!id) throw new Problem(KEPT_CHANGING);
       seen.set(target, id);
       const known = new Set([id, ...before.map((f) => f.id)]);
       const meanwhile = (await folder.list()).find((f) => f.path === target && !known.has(f.id));
@@ -185,12 +233,6 @@ export function openFolder(by: () => string) {
       ].join("\n");
     },
   };
-}
-
-async function hashOf(bytes: Uint8Array) {
-  const hasher = await createContentHasher();
-  hasher.update(bytes);
-  return hasher.digest();
 }
 
 export type OpenFolder = ReturnType<typeof openFolder>;

@@ -16,6 +16,7 @@ import { check, protect, save, unprotect } from "./copies";
 import { openFolder } from "./files";
 import { hook } from "./hook";
 import { serve } from "./mcp";
+import { readNotes, turnNotes } from "./notes";
 import { createDepositClient, PailApiError } from "./upload";
 
 /** Filled in by the build, from package.json. */
@@ -30,7 +31,11 @@ const HELP = `pailsafe ${VERSION}: private storage for your AIs, and copies of y
 Your AI folder, shared by you and your AIs:
   pailsafe files [name]       list it, or only paths with this in them
   pailsafe open <path>        show a file; with --to <file>, save it on this computer
-  pailsafe put <file>         save a file there; --as <path> to name it, --replace to save over one
+  pailsafe put <file>         save a file or a whole folder there; --as <path> to name it, --replace to save over what's there
+
+Where your AIs got to in a project (the Claude Code plugin keeps this, for the next session):
+  pailsafe notes [folder]     show it, for this folder or another
+  pailsafe notes off          leave none, and delete those on this computer; "on" to have them again
 
 Copies of folders on this computer:
   pailsafe save <folder>      save every file that's new or has changed
@@ -110,12 +115,14 @@ async function main() {
       await hook(rest);
       // The copy may still be going, in a program of its own.
       return process.exit(0);
+    case "notes":
+      return console.log(await (first === "on" || first === "off" ? turnNotes(first === "on") : readNotes(first ?? ".")));
     case "files":
       return console.log(await folder.list({ name: first }));
     case "open":
       return open(only("Which file?"), values.to);
     case "put":
-      return console.log(await folder.save({ file: only("Which file?"), path: values.as, replace: values.replace }));
+      return console.log(await folder.save({ file: only("Which file or folder?"), path: values.as, replace: values.replace }));
     case "unprotect":
       return console.log(await unprotect(only("Which folder?")));
     case "protect":

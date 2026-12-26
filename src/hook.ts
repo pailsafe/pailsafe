@@ -18,11 +18,10 @@ import { fileURLToPath } from "node:url";
 import { protectedFolders, uploadToken, type ProtectedFolder } from "./config";
 import { save } from "./copies";
 import { pause } from "./keep";
+import { pickUp, sendWhenQuiet, writeDown, type SessionInput } from "./notes";
 import { beingSaved, defaultStatePath, lastSaved } from "./save";
 
-interface HookInput {
-  hook_event_name?: string;
-  cwd?: string;
+interface HookInput extends SessionInput {
   tool_name?: string;
   tool_input?: { command?: string; file_path?: string; notebook_path?: string };
 }
@@ -170,10 +169,16 @@ async function atStart(folders: ProtectedFolder[]) {
 
 export async function hook([what, folder, name]: string[]) {
   if (what === "save" && folder && name) return saveAndTell(folder, name);
+  if (what === "send-notes" && folder) return sendWhenQuiet(folder);
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as HookInput;
   const before = input.hook_event_name === "PreToolUse";
+  if (what === "notes") {
+    // A session does without its notes rather than being told about an error every time.
+    const said = await (input.hook_event_name === "SessionStart" ? pickUp(input) : writeDown(input)).catch(() => null);
+    return said ? say(said) : undefined;
+  }
   try {
     const folders = await protectedFolders();
     if (folders.length === 0) return;

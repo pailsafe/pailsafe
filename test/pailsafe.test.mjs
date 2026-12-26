@@ -134,7 +134,7 @@ test("as MCP tools it checks and saves copies, and nothing it offers can remove 
   const ai = await mcp("test");
   try {
     const tools = await ai.tools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), ["check_copy", "connect", "download_file", "list_files", "open_file", "protect_folder", "save_copy", "save_file"]);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["check_copy", "connect", "download_file", "leave_note", "list_files", "open_file", "protect_folder", "read_notes", "save_copy", "save_file"]);
     assert.ok(tools.every((t) => t.annotations.title && (t.annotations.readOnlyHint || t.annotations.destructiveHint === false)));
     assert.match((await ai.use("check_copy", { folder: dir })).text, /isn't saved/);
     assert.match((await ai.use("save_copy", { folder: dir })).text, /Saved 1 file/);

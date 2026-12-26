@@ -154,6 +154,13 @@ export async function createContentHasher() {
   };
 }
 
+/** The same for something that's all here already. */
+export async function contentHashOf(bytes: Uint8Array) {
+  const hasher = await createContentHasher();
+  hasher.update(bytes);
+  return hasher.digest();
+}
+
 // ── Files ─────────────────────────────────────────────────────────────────
 
 export const CHUNK_BYTES = 1024 * 1024;

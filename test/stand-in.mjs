@@ -25,8 +25,8 @@ export async function standIn() {
   const folderSecret = b64(randomBytes(32));
   const folderKey = new Uint8Array(randomBytes(32));
   const owner = sodium.crypto_box_keypair();
-  /** `calls`: everything that was asked. `refuse`: an answer for all of it. `onUpload`: runs just before an upload is let through. */
-  const pail = { calls: [], refuse: null, onUpload: null, uploads: new Map() };
+  /** `calls`: everything that was asked. `refuse`: an answer for all of it. `onUpload`: runs just before an upload is let through, and `onSaved` once it's in. */
+  const pail = { calls: [], refuse: null, onUpload: null, onSaved: null, uploads: new Map() };
   let url;
 
   const server = createServer(async (req, res) => {
@@ -36,6 +36,7 @@ export async function standIn() {
     if (path.startsWith("/storage/")) {
       const [, , id, what, part] = path.split("/");
       const u = pail.uploads.get(id);
+      if (!u) return reply(404);
       if (req.method === "GET") return res.end(stored(u));
       if (part) u.parts[part - 1] = body;
       else u[what] = body;
@@ -72,10 +73,13 @@ export async function standIn() {
         await pail.onUpload?.();
         return reply(201, reserve("itemId"));
       case "/api/v1/uploads/instant/complete":
-        return complete(sent.itemIds), reply(200, { items: sent.itemIds.length, originalBytes: 0 });
+        complete(sent.itemIds);
+        await pail.onSaved?.();
+        return reply(200, { items: sent.itemIds.length, originalBytes: 0 });
       case "/api/v1/items":
         assert.equal(searchParams.get("libraryId"), FOLDER);
-        return reply(200, { nextCursor: null, items: [...pail.uploads].filter(([, u]) => u.folder && u.done).map(([id, u]) => ({ id, ...u.item, archivedAt: u.at, tier: u.tier ?? "instant", byAgent: u.byAgent ?? true })) });
+        const series = searchParams.get("series");
+        return reply(200, { nextCursor: null, items: [...pail.uploads].filter(([, u]) => u.folder && u.done && (!series || !u.item.series || u.item.series === series)).map(([id, u]) => ({ id, ...u.item, archivedAt: u.at, tier: u.tier ?? "instant", byAgent: u.byAgent ?? true })) });
       case "/api/v1/items/originals":
         return reply(200, { originals: sent.ids.map((id) => put(id, "original")) });
       default:
@@ -88,7 +92,8 @@ export async function standIn() {
   const work = await mkdtemp(join(tmpdir(), "pailsafe-test-"));
   const temp = join(work, "tmp");
   await mkdir(temp);
-  const { PAIL_UPLOAD_TOKEN: _, PAIL_FOLDER_KEY: __, ...inherited } = process.env;
+  // Not from whoever runs the tests, who may be an AI in a session of its own.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(PAIL|CLAUDE)/.test(name)));
   const env = { ...inherited, TMPDIR: temp, TEMP: temp, TMP: temp, PAIL_SERVER: url, PAIL_CONFIG_DIR: join(work, "config"), XDG_STATE_HOME: join(work, "state"), BROWSER: "none" };
 
   const stored = (u) => u.original ?? Buffer.concat(u.parts);
@@ -116,8 +121,8 @@ export async function standIn() {
   }
 
   /** The program as an MCP server, used by a client with this name. */
-  async function mcp(clientName) {
-    const child = spawn(process.execPath, [program, "mcp"], { cwd: work, env });
+  async function mcp(clientName, options = {}) {
+    const child = spawn(process.execPath, [program, "mcp"], { cwd: work, env, ...options });
     let buffer = "";
     const waiting = new Map();
     child.stdout.on("data", (d) => {

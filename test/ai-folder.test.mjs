@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { PART, standIn } from "./stand-in.mjs";
@@ -169,6 +169,45 @@ test("the commands do the same", async () => {
 test("it asks Pail for nothing that lists elsewhere, changes or deletes", () => {
   const folderCalls = [...new Set(pail.calls.filter((c) => c.includes("/v1/")))].sort();
   assert.deepEqual(folderCalls, ["GET /api/v1/items", "POST /api/v1/items/originals", "POST /api/v1/uploads/instant", "POST /api/v1/uploads/instant/:id/parts", "POST /api/v1/uploads/instant/complete"]);
+});
+
+test("a whole folder goes in at once, and again only what isn't there", async () => {
+  const dir = await folder("my-drive", { "a.md": "a", "deep/er/b.png": PNG, "c.txt": "c" });
+  const first = await run(["put", dir, "--as", "moved/drive"]);
+  assert.match(first.out, /^Saved 3 files in moved\/drive, \d+ bytes\.\n$/);
+  assert.equal(first.code, 0);
+  assert.match((await claude.use("list_files", { folder: "moved" })).text, /^3 files[^]*moved\/drive\/deep\/er\/b\.png/);
+  await writeFile(join(dir, "c.txt"), "c, changed");
+  await writeFile(join(dir, "d.txt"), "d");
+  assert.match((await run(["put", dir, "--as", "moved/drive"])).out, /^Saved 1 file in [^]* 2 files were there already\.\n1 file left alone, because there's a different one in the folder[^]*\nmoved\/drive\/c\.txt\n$/);
+  assert.match((await claude.use("save_file", { file: dir, path: "moved/drive", replace: true })).text, /^Saved 1 file in moved\/drive, 10 bytes\. 3 files were there already\.$/);
+  assert.equal((await claude.use("open_file", { path: "moved/drive/c.txt" })).content[1].text, "c, changed");
+
+  // Two that would have the same name there: one goes in, and the other isn't kept quiet about.
+  if (process.platform !== "win32") {
+    await writeFile(join(dir, " d.txt"), "another d");
+    const twins = await run(["put", dir, "--as", "moved/drive"]);
+    assert.match(twins.out, /1 file NOT saved:\n.*d\.txt: it would have the same name there/);
+    await rm(join(dir, " d.txt"));
+  }
+  // Down for a moment, for one file: the others still go in.
+  for (const f of ["x.txt", "y.txt"]) await writeFile(join(dir, f), f);
+  pail.onUpload = () => {
+    pail.onUpload = null;
+    pail.refuse = { status: 503, error: "down", message: "Down for a moment" };
+    setTimeout(() => (pail.refuse = null), 50);
+  };
+  await run(["put", dir, "--as", "moved/drive"]);
+  await run(["put", dir, "--as", "moved/drive"]);
+  assert.match((await claude.use("list_files", { folder: "moved" })).text, /^6 files/);
+
+  await writeFile(join(dir, "e.txt"), "e");
+  pail.onUpload = () => (pail.refuse = { status: 402, error: "no_credit", message: "There's no room left." });
+  await run(["put", dir, "--as", "moved/drive"]);
+  const full = await run(["put", dir, "--as", "moved/drive"]);
+  [pail.onUpload, pail.refuse] = [null, null];
+  assert.equal(full.code, 2);
+  assert.match(full.out, /There's no room left\./);
 });
 
 test("an AI that was cut off is told so", async () => {

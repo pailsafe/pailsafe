@@ -1,8 +1,10 @@
 # pailsafe
 
-Private storage your AIs share, and copies of your folders they can't delete. Everything is encrypted on your computer
+Your AIs carry on where the last one stopped, in one private folder they share. Everything is encrypted on your computer
 and kept in your [Pail](https://pailsafe.com). The first 5 GB are free, no card.
 
+- **Notes that carry on.** With the Claude Code plugin, each session leaves a short note on its project: what you asked and
+  where it got to. The next one reads it when it starts, on this computer or another one. Codex and others can read it too.
 - **An AI folder.** Files you and all of your AIs use together. Start in Claude Code, go on in Codex or on another computer.
   Any AI you connect can find, open and save files there. None of them can delete one, and saving over a file keeps the
   earlier version for 30 days.
@@ -34,11 +36,32 @@ setup code at https://pailsafe.com under Backups & agents, and paste it into `np
 ```sh
 npx pailsafe files                    # what's there, who saved it and when
 npx pailsafe open plans/launch.md     # show it; --to <file> saves it on this computer
-npx pailsafe put report.pdf           # save a file there
+npx pailsafe put report.pdf           # save a file there, or a whole folder
 ```
 
 As tools: `list_files`, `open_file`, `download_file`, `save_file`. An AI that hasn't opened the newest version of a file is
 stopped before it saves over it, so two of them don't undo each other's work.
+
+## Notes that carry on
+
+```sh
+npx pailsafe notes          # where your AIs got to in the project in this folder
+npx pailsafe notes off      # leave none, and delete what was noted on this computer; "on" to have them again
+```
+
+As tools: `read_notes`, `leave_note`. The Claude Code plugin does it by itself, without asking a model for anything:
+
+- A note has what you asked, Claude's last answer, the project's folder, and what Git says has changed. You're told about notes
+  when your first session starts, and nothing is written down before that.
+- A project goes by the address of its Git repository, or else by where it is in your home folder. Without Git, keep it in the
+  same place on each computer.
+- What looks like a password or a key is left out. That can't catch everything, so don't paste secrets into a session.
+- Notes are kept on this computer (`~/.local/state/pail/notes`). If it's connected, they're also saved in your AI folder,
+  encrypted, as `notes/<project>.md`: when a session ends, or after two quiet minutes and at most every 15 while it goes on.
+- To change a note, download it from your AI folder, edit it, and add it to the same folder again. What you change or delete
+  stays that way.
+- The notes move between computers. The project's own files don't: keep those in Git, or put them in the AI folder.
+- The last 8 sessions of the last 30 days are in it. Scripts that run Claude leave none, unless they set `PAIL_NOTES=on`.
 
 ## Copies
 
@@ -80,9 +103,10 @@ Only to pailsafe.com and the storage addresses it hands out:
 - its name, folder and date, and which AI saved it, encrypted
 - both keys to a copy, sealed to your public key, which is part of the key for copies. This program never has the secret half.
 - both keys to a file in the AI folder, encrypted with the folder's key. Pail's server never gets that one.
+- with the Claude Code plugin, the notes on your sessions, as files in your AI folder, encrypted the same way
 - a code that's the same for each version of one file, so old versions can be cleared. It says nothing about the name.
 
-There's no telemetry. What it has sent is remembered in a small file on your computer (`~/.local/state/pail`).
+There's no telemetry. What it has sent is remembered on your computer (`~/.local/state/pail`), and so are the notes.
 
 The code is short enough to read: [`src/upload.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/upload.ts) and
 [`src/ai-folder.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/ai-folder.ts) have every call it can make,

@@ -9,10 +9,11 @@ import { createContentHasher } from "./crypto";
 import { BLANK_PNG, createDepositClient, depositFiles, FileChangedError, fetchPut, PailApiError, parseUploadToken, type SourceFile } from "./upload";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { stateDir } from "./config";
 import { mapLimit, scanFolder, type SyncedFile } from "./folder";
 import { keep, kept, patiently, pause } from "./keep";
 
@@ -57,7 +58,7 @@ export async function withSteadyCopy<T>(path: string, use: (copy: { path: string
 export async function defaultStatePath(folder: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(resolve(folder)));
   const id = [...new Uint8Array(digest).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pail", `deposit-${id}.json`);
+  return join(stateDir(), `deposit-${id}.json`);
 }
 
 interface State {
@@ -84,6 +85,9 @@ const running = (pid: number) => {
 };
 
 /** Whether a program that's still running holds this lock. One left by a program that was stopped doesn't count. */
+/** Whether a program on this computer is at work on the file at `path` right now (`alone`). */
+export const beingChanged = (path: string) => held(`${path}.lock`);
+
 async function held(lock: string) {
   const touched = (await stat(lock).catch(() => null))?.mtimeMs;
   if (touched === undefined || touched < Date.now() - 60_000) return false;
@@ -141,7 +145,7 @@ export async function lastSaved({ folder, token, statePath }: Pick<FolderOptions
 }
 
 /** Whether something on this computer is saving the folder right now. */
-export const beingSaved = async (folder: string) => held(`${await defaultStatePath(folder)}.lock`);
+export const beingSaved = async (folder: string) => beingChanged(await defaultStatePath(folder));
 
 /** Reads the folder and works out what isn't in Pail yet. */
 async function compare({ folder, token, prefix = basename(resolve(folder)), statePath }: FolderOptions) {
@@ -190,7 +194,7 @@ export interface DepositProgress {
 }
 
 /** Answers that would be the same for every file after this one: the token, the account or its room. */
-const stops = (err: unknown): err is PailApiError => err instanceof PailApiError && [401, 402, 403, 409, 413].includes(err.status);
+export const stops = (err: unknown): err is PailApiError => err instanceof PailApiError && [401, 402, 403, 409, 413].includes(err.status);
 
 type DepositFolderOptions = FolderOptions & {
   baseUrl: string;

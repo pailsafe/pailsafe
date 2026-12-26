@@ -11,6 +11,8 @@ import { parseUploadToken } from "./upload";
 export const configDir = () => process.env.PAIL_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pail");
 const uploadTokenPath = () => join(configDir(), "upload-token");
 const folderKeyPath = () => join(configDir(), "ai-folder-key");
+/** What it notes for itself as it goes: which files are saved, and where sessions got to. */
+export const stateDir = () => join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pail");
 export const protectedPath = () => join(configDir(), "protected.json");
 
 export const server = () => (process.env.PAIL_SERVER ?? "https://pailsafe.com").replace(/\/$/, "");

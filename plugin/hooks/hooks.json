@@ -1,7 +1,24 @@
 {
-  "description": "Keeps copies of the folders you chose: when a session starts, and before a command that could delete or change their files. Does nothing until you choose one.",
+  "description": "Keeps a short note of where each session got to, for the next one. Keeps copies of the folders you chose: when a session starts, and before a command that could delete or change their files.",
   "hooks": {
     "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
+              "hook",
+              "notes",
+              "read"
+            ],
+            "timeout": 15,
+            "statusMessage": "Looking for notes from the last session"
+          }
+        ]
+      },
       {
         "matcher": "startup|resume",
         "hooks": [
@@ -13,6 +30,52 @@
               "hook"
             ],
             "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
+              "hook",
+              "notes"
+            ],
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
+              "hook",
+              "notes"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
+              "hook",
+              "notes"
+            ]
           }
         ]
       }

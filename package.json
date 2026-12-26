@@ -1,14 +1,16 @@
 {
   "name": "pailsafe",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "mcpName": "io.github.pailsafe/pailsafe",
-  "description": "Private storage your AIs share, and copies of your folders they can't delete. Encrypted, 5 GB free.",
+  "description": "Your AIs carry on where the last one stopped, in one private folder they share. Encrypted.",
   "keywords": [
     "ai-agent",
     "agent-storage",
     "shared-files",
     "handoff",
+    "memory",
+    "session-notes",
     "backup",
     "mcp",
     "mcp-server",

@@ -11,7 +11,7 @@
     {
       "name": "pailsafe",
       "source": "./plugin",
-      "description": "Private storage your AIs share, and copies of your folders they can't delete. Encrypted, 5 GB free.",
+      "description": "Your AIs carry on where the last one stopped, in one private folder they share. Encrypted.",
       "category": "productivity"
     }
   ]
