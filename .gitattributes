@@ -1,0 +1,3 @@
+# The same bytes on every computer, so what is built, committed and installed can be compared.
+* text=auto eol=lf
+*.png binary
