@@ -1,6 +1,8 @@
-# A tag like v0.2.0 puts that version on npm and in the MCP registry. Neither step
-# holds a password or token: npm and the registry check with GitHub that it's this
-# workflow asking. Run by hand, it only updates the registry's entry.
+# A tag like v0.2.0 hands that version to npm, where it waits until its owner has
+# looked at it and approved it with their second factor. Being able to push here
+# isn't enough to reach the people who use this. Once it's out, the MCP registry
+# is told. Neither step holds a password or token: npm and the registry check with
+# GitHub that it's this workflow asking. Run by hand, it only updates the registry's entry.
 name: Release
 on:
   push:
@@ -25,12 +27,12 @@ jobs:
       - run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm ci
       - run: npm test
-      - run: npm publish ./dist
+      - run: npm stage publish ./dist
   registry:
     needs: npm
     if: ${{ !cancelled() && (needs.npm.result == 'success' || needs.npm.result == 'skipped') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 75
     permissions:
       contents: read
       id-token: write
@@ -39,6 +41,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Wait for its owner to approve it on npm, for an hour at most
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          for i in $(seq 120); do
+            curl -fsS -o /dev/null "https://registry.npmjs.org/pailsafe/$version" 2>/dev/null && exit 0
+            sleep 30
+          done
+          echo "pailsafe $version isn't on npm yet. Once it is, run this workflow by hand."
+          exit 1
       - run: npm ci
       - run: npm run build
       - name: Get the registry's own tool, and check it's the one we expect
