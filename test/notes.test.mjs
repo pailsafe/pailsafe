@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
@@ -413,6 +413,11 @@ test("a repository is the same project wherever it's cloned, no other is, and th
   await session(laptop, "main", ["Start"], "Started here.", { cwd: c });
   assert.match(given(await start(laptop, "side", { cwd: join(work, "laptop", "code", "side") })), /Started here\./);
 
+  // Their home folder can be a link to where it really is, and Git says where that is.
+  await symlink(laptop.home, join(work, "link"), "junction");
+  const linked = { ...laptop, env: { ...laptop.env, HOME: join(work, "link"), USERPROFILE: join(work, "link") } };
+  for (const cwd of [c, join(work, "link", "code", "quiet")]) assert.match(given(await start(linked, "through-link", { cwd })), /\(code\/quiet\)[^]*Started here\./);
+
   // A home folder that's kept in Git isn't one project with everything in it.
   git(desktop.home, "init", "-q");
   await session(desktop, "home", ["My settings"], "Settings are done.", { cwd: desktop.home });
@@ -425,7 +430,8 @@ test("a session that goes to work in another folder is found again where it star
   const repo = join(work, "laptop", "code", "here");
   await session(laptop, "roams", ["Fix the rocket"], "Fixed.", { cwd: repo }, from);
   const text = given(await start(laptop, "next", {}, from));
-  assert.ok(text.includes(`Folder: ${repo}\nBranch main`), text);
+  // As Git has it, which can be another name for the same place.
+  assert.ok(text.includes(`Folder: ${await realpath(repo)}\nBranch main`), text);
   assert.match(text, /Fixed\./);
   assert.doesNotMatch(given(await start(laptop, "next", { cwd: repo })), /Fix the rocket/);
 });

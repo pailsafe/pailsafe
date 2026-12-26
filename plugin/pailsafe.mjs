@@ -11495,9 +11495,9 @@ async function scanFolder(dir, onUnreadable) {
     if (info.isDirectory()) {
       if (path !== root && SKIP_DIRS.has(basename(path))) return;
       try {
-        const real = await realpath(path);
-        if (visited.has(real)) return;
-        visited.add(real);
+        const real2 = await realpath(path);
+        if (visited.has(real2)) return;
+        visited.add(real2);
         for (const entry of (await readdir(path)).sort()) await visit2(join3(path, entry));
       } catch (err) {
         if (!onUnreadable) throw err;
@@ -11955,9 +11955,9 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 // src/notes.ts
 import { execFile, spawn as spawn2 } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readdir as readdir2, rm as rm5, stat as stat4 } from "node:fs/promises";
+import { readdir as readdir2, realpath as realpath2, rm as rm5, stat as stat4 } from "node:fs/promises";
 import { homedir as homedir3, hostname as hostname3 } from "node:os";
-import { basename as basename4, dirname as dirname4, isAbsolute, join as join6, relative as relative2, resolve as resolve5 } from "node:path";
+import { basename as basename4, dirname as dirname4, isAbsolute, join as join6, relative as relative2, resolve as resolve5, sep as sep2 } from "node:path";
 import { fileURLToPath } from "node:url";
 var QUIET_MS = Number(process.env.PAIL_NOTES_QUIET_MS ?? 2 * 6e4);
 var APART_MS = Number(process.env.PAIL_NOTES_APART_MS ?? 15 * 6e4);
@@ -12007,17 +12007,24 @@ function nameOfAddress(remote) {
   if (!m2 || /@/.test(m2[2])) return null;
   return nameOf(`${m2[1]}/${m2[2].replace(/\/+$/, "").replace(/\.git$/i, "")}`);
 }
+var real = (path) => realpath2(path).catch(() => path);
+async function inHome(folder2) {
+  for (const [home2, at2] of [[homedir3(), folder2], [await real(homedir3()), await real(folder2)]]) {
+    const path = relative2(home2, at2);
+    if (path !== ".." && !path.startsWith(`..${sep2}`) && !isAbsolute(path)) return path;
+  }
+  return null;
+}
 async function projectOf(path) {
   const at2 = resolve5(path);
-  const byPlace = (folder2) => {
-    const inHome = relative2(homedir3(), folder2);
-    if (inHome === "") return "home folder";
-    return inHome.startsWith("..") || isAbsolute(inHome) ? nameOf(`outside home/${folder2}`) : nameOf(inHome);
+  const byPlace = async (folder2) => {
+    const place = await inHome(folder2);
+    return place === "" ? "home folder" : nameOf(place ?? `outside home/${await real(folder2)}`);
   };
   const [top = "", common = ""] = lines(await git(at2, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"));
-  if (!top || relative2(homedir3(), top) === "") return { name: byPlace(at2), folder: at2 };
+  if (!top || await inHome(top) === "") return { name: await byPlace(at2), folder: at2 };
   const main2 = basename4(common) === ".git" ? dirname4(common) : top;
-  return { name: nameOfAddress(await git(at2, "config", "--get", "remote.origin.url")) ?? byPlace(resolve5(main2)), folder: resolve5(top) };
+  return { name: nameOfAddress(await git(at2, "config", "--get", "remote.origin.url")) ?? await byPlace(resolve5(main2)), folder: resolve5(top) };
 }
 async function gitState(folder2) {
   const [status, log] = await Promise.all([git(folder2, "status", "--porcelain", "--branch"), git(folder2, "log", "-3", "--format=%h %s")]).catch(() => ["", ""]);

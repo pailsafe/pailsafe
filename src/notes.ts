@@ -11,9 +11,9 @@
 
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readdir, rm, stat } from "node:fs/promises";
+import { readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFolderClient, parseFolderKey, type FolderFile } from "./ai-folder";
 import { configDir, folderKey, Problem, server, stateDir } from "./config";
@@ -92,6 +92,16 @@ export function nameOfAddress(remote: string) {
   return nameOf(`${m[1]}/${m[2]!.replace(/\/+$/, "").replace(/\.git$/i, "")}`);
 }
 
+const real = (path: string) => realpath(path).catch(() => path);
+/** Where a folder is in the person's home folder: "" for that itself, null if it's somewhere else. Git says where things really are, and a home folder can have another name than that: a link, or a short one on Windows. */
+async function inHome(folder: string) {
+  for (const [home, at] of [[homedir(), folder], [await real(homedir()), await real(folder)]] as const) {
+    const path = relative(home, at);
+    if (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) return path;
+  }
+  return null;
+}
+
 interface Project {
   /** The same on every computer: the address its Git repository is kept at, or else where it is in the person's home folder. */
   name: string;
@@ -101,17 +111,16 @@ interface Project {
 
 export async function projectOf(path: string): Promise<Project> {
   const at = resolve(path);
-  const byPlace = (folder: string) => {
-    const inHome = relative(homedir(), folder);
-    if (inHome === "") return "home folder";
-    return inHome.startsWith("..") || isAbsolute(inHome) ? nameOf(`outside home/${folder}`) : nameOf(inHome);
+  const byPlace = async (folder: string) => {
+    const place = await inHome(folder);
+    return place === "" ? "home folder" : nameOf(place ?? `outside home/${await real(folder)}`);
   };
   const [top = "", common = ""] = lines(await git(at, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"));
   // Some people keep their home folder in Git, for their settings. That doesn't make it one project.
-  if (!top || relative(homedir(), top) === "") return { name: byPlace(at), folder: at };
+  if (!top || (await inHome(top)) === "") return { name: await byPlace(at), folder: at };
   // A worktree belongs to the repository it was made from.
   const main = basename(common) === ".git" ? dirname(common) : top;
-  return { name: nameOfAddress(await git(at, "config", "--get", "remote.origin.url")) ?? byPlace(resolve(main)), folder: resolve(top) };
+  return { name: nameOfAddress(await git(at, "config", "--get", "remote.origin.url")) ?? (await byPlace(resolve(main))), folder: resolve(top) };
 }
 
 /** What has changed in its Git repository, and the last few commits. */
