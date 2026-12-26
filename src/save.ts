@@ -8,12 +8,13 @@
 import { createContentHasher } from "./crypto";
 import { BLANK_PNG, createDepositClient, depositFiles, FileChangedError, fetchPut, PailApiError, parseUploadToken, type SourceFile } from "./upload";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { mapLimit, scanFolder, type SyncedFile } from "./folder";
+import { keep, kept, patiently, pause } from "./keep";
 
 /** Pail refuses anything bigger (1 TB). */
 export const MAX_FILE_BYTES = 1024 ** 4;
@@ -27,7 +28,6 @@ export async function contentHash(path: string) {
 }
 
 const ROOM_TO_LEAVE = 1024 ** 3;
-export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Hands `use` a copy of a file that's being written to, as it was at one moment:
@@ -68,7 +68,7 @@ interface State {
 }
 
 async function readState(path: string, owner: string): Promise<State> {
-  const raw = JSON.parse(await readFile(path, "utf8").catch(() => "{}")) as State | Record<string, string>;
+  const raw = JSON.parse((await kept(path)) ?? "{}") as State | Record<string, string>;
   if ("files" in raw && typeof raw.files === "object") return (raw as State).owner === owner ? (raw as State) : { owner, files: {} };
   // Before it said whose, it was a plain list of names and hashes.
   return { owner, files: Object.fromEntries(Object.entries(raw as Record<string, string>).map(([name, hash]) => [name, { hash, stamp: "" }])) };
@@ -101,12 +101,12 @@ export async function alone<T>(path: string, work: () => Promise<T>): Promise<T>
   await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
   for (;;) {
     try {
-      await writeFile(lock, String(process.pid), { flag: "wx" });
+      await patiently(() => writeFile(lock, String(process.pid), { flag: "wx" }));
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       if (await held(lock)) await pause(200);
-      else await rm(lock, { force: true });
+      else await patiently(() => rm(lock, { force: true }));
     }
   }
   const beat = setInterval(() => void utimes(lock, new Date(), new Date()).catch(() => {}), 10_000);
@@ -114,7 +114,7 @@ export async function alone<T>(path: string, work: () => Promise<T>): Promise<T>
     return await work();
   } finally {
     clearInterval(beat);
-    await rm(lock, { force: true });
+    await patiently(() => rm(lock, { force: true }));
   }
 }
 
@@ -213,11 +213,7 @@ async function sendChanged(options: DepositFolderOptions) {
   let bytes = 0;
   let failed = unreadable.length;
   let stopped: string | null = null;
-  const saveState = async () => {
-    await mkdir(dirname(statePath), { recursive: true });
-    await writeFile(`${statePath}.tmp`, JSON.stringify(state, null, 1));
-    await rename(`${statePath}.tmp`, statePath);
-  };
+  const saveState = () => keep(statePath, JSON.stringify(state, null, 1));
   const groups: Checked[][] = [];
   for (let i = 0; i < fresh.length; i += batch) groups.push(fresh.slice(i, i + batch));
   for (let group = groups.shift(); group; group = groups.shift()) {

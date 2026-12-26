@@ -164,6 +164,31 @@ test("folders share one wait, and two that are chosen at once are both kept", as
   assert.equal((await run(["protect"])).out.trim(), photos);
 });
 
+test("many at once don't get in each other's way", async () => {
+  const names = ["A", "B", "C", "D", "E", "F"];
+  const folders = await Promise.all(names.map((n) => folder(n, { "a.txt": n })));
+  for (const what of ["protect", "unprotect"]) {
+    const reading = names.map(() => run(["protect"]));
+    for (const r of await Promise.all([...folders.map((f) => run([what, f])), ...reading])) assert.equal(r.code, 0, r.out);
+    assert.equal((await run(["protect"])).out.trim().split("\n").length, what === "protect" ? 7 : 1);
+  }
+});
+
+test("a damaged list of folders is said, and stops nothing but deleting", async () => {
+  const list = join(env.PAIL_CONFIG_DIR, "protected.json");
+  const whole = await readFile(list, "utf8");
+  await writeFile(list, whole.slice(0, -5));
+  assert.equal(await bash("npm test"), null);
+  const said = (await bash("rm -rf Photos")).hookSpecificOutput;
+  assert.equal(said.permissionDecision, "ask");
+  assert.match(said.permissionDecisionReason, /protected\.json is damaged/);
+  assert.match((await hook({ hook_event_name: "SessionStart", source: "startup" })).systemMessage, /is damaged/);
+  // Nor is it taken for an empty one, and written over.
+  assert.equal((await run(["protect", photos])).code, 2);
+  assert.equal(await readFile(list, "utf8"), whole.slice(0, -5));
+  await writeFile(list, whole);
+});
+
 test("when a session starts, it saves what changed while nobody was looking", async () => {
   await writeFile(join(photos, "2021.jpg"), "new year");
   assert.equal(await hook({ hook_event_name: "SessionStart", source: "startup" }), null);

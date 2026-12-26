@@ -8,10 +8,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const config = process.env.PAIL_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pail");
-let chosen = [];
+let any = true;
 try {
-  chosen = JSON.parse(readFileSync(join(config, "protected.json"), "utf8"));
-} catch {
-  // None chosen yet.
+  any = JSON.parse(readFileSync(join(config, "protected.json"), "utf8")).length > 0;
+} catch (err) {
+  // None chosen yet. If it's there and can't be read, the program says so.
+  if (err.code === "ENOENT") any = false;
 }
-if (chosen.length > 0) await import("../pailsafe.mjs");
+if (any) await import("../pailsafe.mjs");

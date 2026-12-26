@@ -7271,7 +7271,7 @@ import { parseArgs } from "node:util";
 // src/connect.ts
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile as readFile2, rm } from "node:fs/promises";
+import { readFile as readFile2, rm as rm2 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { hostname, release } from "node:os";
 import { join as join2 } from "node:path";
@@ -11242,9 +11242,49 @@ function newest(files) {
 }
 
 // src/config.ts
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+
+// src/keep.ts
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+var pause2 = (ms) => new Promise((resolve6) => setTimeout(resolve6, ms));
+var IN_USE = ["EPERM", "EACCES", "EBUSY"];
+async function patiently(work) {
+  const until = Date.now() + 5e3;
+  for (let tries = 1; ; tries++) {
+    try {
+      return await work();
+    } catch (err) {
+      const { code = "" } = err;
+      if (process.platform !== "win32" || !IN_USE.includes(code) || Date.now() > until) throw err;
+      if (tries % 20 === 0) await pause2(10 + Math.random() * 30);
+    }
+  }
+}
+async function keep(path, text3) {
+  const fresh = `${path}.${process.pid}.tmp`;
+  await mkdir(dirname(path), { recursive: true, mode: 448 });
+  try {
+    await writeFile(fresh, text3, { mode: 384 });
+    await chmod(fresh, 384);
+    await patiently(() => rename(fresh, path));
+  } catch (err) {
+    await rm(fresh, { force: true }).catch(() => {
+    });
+    throw err;
+  }
+}
+async function kept(path) {
+  try {
+    return await patiently(() => readFile(path, "utf8"));
+  } catch (err) {
+    if (["ENOENT", "ENOTDIR"].includes(err.code ?? "")) return null;
+    throw err;
+  }
+}
+
+// src/config.ts
 var configDir = () => process.env.PAIL_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pail");
 var uploadTokenPath = () => join(configDir(), "upload-token");
 var folderKeyPath = () => join(configDir(), "ai-folder-key");
@@ -11254,13 +11294,7 @@ var Problem = class extends Error {
   name = "Problem";
 };
 var NOT_CONNECTED = "This computer isn't connected to Pail yet. Use the connect tool, or run: npx pailsafe connect";
-async function keep(path, text3) {
-  await mkdir(dirname(path), { recursive: true, mode: 448 });
-  await writeFile(`${path}.tmp`, text3, { mode: 384 });
-  await chmod(`${path}.tmp`, 384);
-  await rename(`${path}.tmp`, path);
-}
-var read = async (path) => (await readFile(path, "utf8").catch(() => "")).trim();
+var read = async (path) => (await kept(path) ?? "").trim();
 async function uploadToken() {
   const found = (process.env.PAIL_UPLOAD_TOKEN ?? await read(uploadTokenPath())).trim();
   if (!found) throw new Problem(NOT_CONNECTED);
@@ -11279,7 +11313,12 @@ async function saveKeys(keys) {
 }
 async function protectedFolders() {
   const text3 = await read(protectedPath());
-  return text3 ? JSON.parse(text3) : [];
+  if (!text3) return [];
+  try {
+    return JSON.parse(text3);
+  } catch {
+    throw new Problem(`${protectedPath()} is damaged, so Pail can't tell which folders to save by themselves. Remove that file, then choose them again: npx pailsafe protect "folder"`);
+  }
 }
 var setProtected = (folders) => keep(protectedPath(), `${JSON.stringify(folders, null, 1)}
 `);
@@ -11391,7 +11430,7 @@ async function startConnecting(by) {
   const forget = () => {
     if (current !== mine) return;
     current = null;
-    void rm(pagePath(), { force: true }).catch(() => {
+    void rm2(pagePath(), { force: true }).catch(() => {
     });
   };
   let closing = false;
@@ -11468,7 +11507,7 @@ async function scanFolder(dir, onUnreadable) {
 
 // src/files.ts
 import { createWriteStream as createWriteStream2 } from "node:fs";
-import { rm as rm3, stat as stat3 } from "node:fs/promises";
+import { rm as rm4, stat as stat3 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { basename as basename3, dirname as dirname3, join as join5, resolve as resolve3 } from "node:path";
 import { Readable as Readable2 } from "node:stream";
@@ -11476,7 +11515,7 @@ import { pipeline as pipeline2 } from "node:stream/promises";
 
 // src/save.ts
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir as mkdir2, mkdtemp, readFile as readFile3, rename as rename2, rm as rm2, stat as stat2, statfs, utimes, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir as mkdir2, mkdtemp, readFile as readFile3, rm as rm3, stat as stat2, statfs, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir as homedir2, tmpdir } from "node:os";
 import { basename as basename2, dirname as dirname2, join as join4, resolve as resolve2 } from "node:path";
 import { Readable } from "node:stream";
@@ -11489,7 +11528,6 @@ async function contentHash(path) {
   return hasher.digest();
 }
 var ROOM_TO_LEAVE = 1024 ** 3;
-var pause2 = (ms) => new Promise((resolve6) => setTimeout(resolve6, ms));
 async function withSteadyCopy(path, use) {
   const dir = await mkdtemp(join4(tmpdir(), "pailsafe-"));
   try {
@@ -11504,7 +11542,7 @@ async function withSteadyCopy(path, use) {
     }
     return null;
   } finally {
-    await rm2(dir, { recursive: true, force: true });
+    await rm3(dir, { recursive: true, force: true });
   }
 }
 async function defaultStatePath(folder2) {
@@ -11513,7 +11551,7 @@ async function defaultStatePath(folder2) {
   return join4(process.env.XDG_STATE_HOME ?? join4(homedir2(), ".local", "state"), "pail", `deposit-${id}.json`);
 }
 async function readState(path, owner) {
-  const raw = JSON.parse(await readFile3(path, "utf8").catch(() => "{}"));
+  const raw = JSON.parse(await kept(path) ?? "{}");
   if ("files" in raw && typeof raw.files === "object") return raw.owner === owner ? raw : { owner, files: {} };
   return { owner, files: Object.fromEntries(Object.entries(raw).map(([name, hash2]) => [name, { hash: hash2, stamp: "" }])) };
 }
@@ -11536,12 +11574,12 @@ async function alone(path, work) {
   await mkdir2(dirname2(lock), { recursive: true, mode: 448 });
   for (; ; ) {
     try {
-      await writeFile2(lock, String(process.pid), { flag: "wx" });
+      await patiently(() => writeFile2(lock, String(process.pid), { flag: "wx" }));
       break;
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
       if (await held(lock)) await pause2(200);
-      else await rm2(lock, { force: true });
+      else await patiently(() => rm3(lock, { force: true }));
     }
   }
   const beat = setInterval(() => void utimes(lock, /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date()).catch(() => {
@@ -11550,7 +11588,7 @@ async function alone(path, work) {
     return await work();
   } finally {
     clearInterval(beat);
-    await rm2(lock, { force: true });
+    await patiently(() => rm3(lock, { force: true }));
   }
 }
 var ownerOf = (token) => Buffer.from(parseUploadToken(token).publicKey).toString("base64url");
@@ -11602,11 +11640,7 @@ async function sendChanged(options) {
   let bytes = 0;
   let failed = unreadable.length;
   let stopped = null;
-  const saveState = async () => {
-    await mkdir2(dirname2(statePath), { recursive: true });
-    await writeFile2(`${statePath}.tmp`, JSON.stringify(state, null, 1));
-    await rename2(`${statePath}.tmp`, statePath);
-  };
+  const saveState = () => keep(statePath, JSON.stringify(state, null, 1));
   const groups = [];
   for (let i2 = 0; i2 < fresh.length; i2 += batch) groups.push(fresh.slice(i2, i2 + batch));
   for (let group = groups.shift(); group; group = groups.shift()) {
@@ -11760,7 +11794,7 @@ ${lines.join("\n")}`;
       try {
         await pipeline2(Readable2.fromWeb(stream), createWriteStream2(target, { flags: "wx" }));
       } catch (err) {
-        if (err.code !== "EEXIST") await rm3(target, { force: true });
+        if (err.code !== "EEXIST") await rm4(target, { force: true });
         throw err;
       }
       if (isNewest) seen.set(file2.path, file2.id);
@@ -11990,11 +12024,18 @@ async function hook([what, folder2, name]) {
   if (what === "save" && folder2 && name) return saveAndTell(folder2, name);
   const chunks = [];
   for await (const c2 of process.stdin) chunks.push(c2);
-  const folders = await protectedFolders();
-  if (folders.length === 0) return;
   const input2 = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  if (input2.hook_event_name === "PreToolUse") await beforeTool(input2, folders);
-  else if (input2.hook_event_name === "SessionStart") await atStart(folders);
+  const before = input2.hook_event_name === "PreToolUse";
+  try {
+    const folders = await protectedFolders();
+    if (folders.length === 0) return;
+    if (before) await beforeTool(input2, folders);
+    else if (input2.hook_event_name === "SessionStart") await atStart(folders);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    if (!before) await say({ systemMessage: why });
+    else if (risk(input2.tool_input?.command ?? "") === "high") await say({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `This command could delete files, and Pail couldn't save a copy first. ${why}` } });
+  }
 }
 
 // node_modules/zod/v3/helpers/util.js

@@ -17,7 +17,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { protectedFolders, uploadToken, type ProtectedFolder } from "./config";
 import { save } from "./copies";
-import { beingSaved, defaultStatePath, lastSaved, pause } from "./save";
+import { pause } from "./keep";
+import { beingSaved, defaultStatePath, lastSaved } from "./save";
 
 interface HookInput {
   hook_event_name?: string;
@@ -171,9 +172,17 @@ export async function hook([what, folder, name]: string[]) {
   if (what === "save" && folder && name) return saveAndTell(folder, name);
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
-  const folders = await protectedFolders();
-  if (folders.length === 0) return;
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as HookInput;
-  if (input.hook_event_name === "PreToolUse") await beforeTool(input, folders);
-  else if (input.hook_event_name === "SessionStart") await atStart(folders);
+  const before = input.hook_event_name === "PreToolUse";
+  try {
+    const folders = await protectedFolders();
+    if (folders.length === 0) return;
+    if (before) await beforeTool(input, folders);
+    else if (input.hook_event_name === "SessionStart") await atStart(folders);
+  } catch (err) {
+    // Ending with an error would stop every command there is, the one that puts this right too.
+    const why = err instanceof Error ? err.message : String(err);
+    if (!before) await say({ systemMessage: why });
+    else if (risk(input.tool_input?.command ?? "") === "high") await say({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `This command could delete files, and Pail couldn't save a copy first. ${why}` } });
+  }
 }

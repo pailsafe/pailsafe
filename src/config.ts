@@ -1,10 +1,10 @@
 // What this program keeps on the computer: its two keys, and which folders to save by themselves.
 
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { Keys } from "./connection";
 import { parseFolderKey } from "./ai-folder";
+import { keep, kept } from "./keep";
 import { parseUploadToken } from "./upload";
 
 /** Where the keys are kept on this computer. */
@@ -22,15 +22,7 @@ export class Problem extends Error {
 
 const NOT_CONNECTED = "This computer isn't connected to Pail yet. Use the connect tool, or run: npx pailsafe connect";
 
-/** Readable by this user only, and never half written. */
-export async function keep(path: string, text: string) {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(`${path}.tmp`, text, { mode: 0o600 });
-  await chmod(`${path}.tmp`, 0o600);
-  await rename(`${path}.tmp`, path);
-}
-
-const read = async (path: string) => (await readFile(path, "utf8").catch(() => "")).trim();
+const read = async (path: string) => ((await kept(path)) ?? "").trim();
 
 export async function uploadToken() {
   const found = (process.env.PAIL_UPLOAD_TOKEN ?? (await read(uploadTokenPath()))).trim();
@@ -60,6 +52,11 @@ export interface ProtectedFolder {
 /** Folders their owner asked to have saved by themselves. */
 export async function protectedFolders(): Promise<ProtectedFolder[]> {
   const text = await read(protectedPath());
-  return text ? (JSON.parse(text) as ProtectedFolder[]) : [];
+  if (!text) return [];
+  try {
+    return JSON.parse(text) as ProtectedFolder[];
+  } catch {
+    throw new Problem(`${protectedPath()} is damaged, so Pail can't tell which folders to save by themselves. Remove that file, then choose them again: npx pailsafe protect "folder"`);
+  }
 }
 export const setProtected = (folders: ProtectedFolder[]) => keep(protectedPath(), `${JSON.stringify(folders, null, 1)}\n`);
