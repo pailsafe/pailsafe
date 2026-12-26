@@ -1,0 +1,29 @@
+{
+  "name": "pailsafe",
+  "displayName": "Pail",
+  "version": "0.2.0",
+  "description": "Private storage your AIs share, and copies of your folders they can't delete. Encrypted, 5 GB free.",
+  "author": {
+    "name": "Pail",
+    "url": "https://pailsafe.com"
+  },
+  "homepage": "https://pailsafe.com/agents",
+  "repository": "https://github.com/pailsafe/pailsafe",
+  "license": "MIT",
+  "keywords": [
+    "storage",
+    "files",
+    "backup",
+    "handoff",
+    "encryption",
+    "undo"
+  ],
+  "icon": "./logo.png",
+  "documentationUrl": "https://pailsafe.com/agents/setup",
+  "supportUrl": "https://github.com/pailsafe/pailsafe/issues",
+  "privacyPolicyUrl": "https://pailsafe.com/privacy",
+  "termsOfServiceUrl": "https://pailsafe.com/terms",
+  "network": {
+    "hosts": ["pailsafe.com", "*.amazonaws.com", "*.cloudfront.net", "*.backblazeb2.com"]
+  }
+}

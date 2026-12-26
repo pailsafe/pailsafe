@@ -20,3 +20,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: The plugin holds the program this code builds
+        if: runner.os == 'Linux'
+        run: git diff --exit-code plugin

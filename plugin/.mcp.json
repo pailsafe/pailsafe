@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "pail": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/pailsafe.mjs",
+        "mcp"
+      ]
+    }
+  }
+}

@@ -1,64 +1,98 @@
 # pailsafe
 
-Keep an encrypted copy of a folder that AI agents can add to but can't read, change or delete.
+Private storage your AIs share, and copies of your folders they can't delete. Everything is encrypted on your computer
+and kept in your [Pail](https://pailsafe.com). The first 5 GB are free, no card.
 
-AI coding agents (Claude Code, Codex, Pi and others) run with your permissions, so they can delete anything you can,
-including a backup on the same computer. `pailsafe` holds a key that only adds. Files are encrypted on your computer and
-kept in your [Pail](https://pailsafe.com). Getting them back takes you, signed in, and never the key on this computer.
+- **An AI folder.** Files you and all of your AIs use together. Start in Claude Code, go on in Codex or on another computer.
+  Any AI you connect can find, open and save files there. None of them can delete one, and saving over a file keeps the
+  earlier version for 30 days.
+- **Copies of folders.** AI coding agents run with your permissions, so they can delete anything you can, including a backup
+  on the same computer. Copies in Pail can only be added from here. Getting them back takes you, signed in.
 
 ## Set up
 
-1. Make an account at https://pailsafe.com (the first 5 GB are free, no card) and an upload token under Agents.
-2. Save the token on this computer, then save a folder:
+In Claude Code:
 
-```sh
-npx pailsafe setup
-npx pailsafe save ~/Photos
-npx pailsafe check ~/Photos   # exit code 0: all saved, 1: something isn't, 2: couldn't check
+```
+/plugin install pailsafe --marketplace pailsafe/pailsafe
 ```
 
-## Connect an AI
+Everywhere else:
 
 ```sh
-claude mcp add --scope user pailsafe -- npx -y pailsafe mcp   # Claude Code
+npx pailsafe connect                                          # opens your browser: sign in, press Connect
+claude mcp add --scope user pailsafe -- npx -y pailsafe mcp   # Claude Code, without the plugin
 codex mcp add pailsafe -- npx -y pailsafe mcp                 # Codex
 pi install npm:pailsafe                                       # Pi (a skill that runs the commands)
 ```
 
-MCP tools: `check_copy` says whether every file in a folder is saved, and `save_copy` saves what's new or changed.
+An AI with the tools can start the connection itself: ask it to connect Pail. If your browser is on another computer, make a
+setup code at https://pailsafe.com under Backups & agents, and paste it into `npx pailsafe setup`.
 
-## What it does and doesn't do
+## The AI folder
 
-- The token can't list, read, change or delete anything. The worst an agent could do is add files you don't want, up to a limit you set.
+```sh
+npx pailsafe files                    # what's there, who saved it and when
+npx pailsafe open plans/launch.md     # show it; --to <file> saves it on this computer
+npx pailsafe put report.pdf           # save a file there
+```
+
+As tools: `list_files`, `open_file`, `download_file`, `save_file`. An AI that hasn't opened the newest version of a file is
+stopped before it saves over it, so two of them don't undo each other's work.
+
+## Copies
+
+```sh
+npx pailsafe save ~/Photos      # everything that's new or changed
+npx pailsafe check ~/Photos     # exit code 0: all saved, 1: something isn't, 2: couldn't check
+npx pailsafe protect ~/Photos   # with the Claude Code plugin: saved before any command that could delete or change it
+```
+
+As tools: `save_copy`, `check_copy`, `protect_folder`.
+
 - Changed files are kept as new versions. You choose how long the older ones stay.
-- It can't stop an agent from deleting files on your computer. You still have them afterwards, as they were last saved.
+- It can't stop an AI from deleting files on your computer. You still have them afterwards, as they were last saved.
 - Any kind of file works. One that changes while it's being saved is sent as it was at one moment, or reported as not saved.
 - For a database, save an export (`pg_dump`, `mysqldump`, `sqlite3 app.db ".backup copy.db"`), not the files a running server is using.
   Those only make sense together, and each is saved on its own.
 - `.git` and `node_modules` folders and empty files are left out.
-- It's an early version. Needs Node.js 22 or newer, on Windows, macOS or Linux.
 
-Everything else, including prices and how to get a folder back as it was: https://pailsafe.com/agents/setup
+It's an early version. Needs Node.js 22 or newer, on Windows, macOS or Linux. Everything else, including prices and how to get
+a folder back as it was: https://pailsafe.com/agents/setup
+
+## Two keys, and what each can do
+
+| | The key for copies (`pailup.`) | The key to an AI folder (`pailai.`) |
+|---|---|---|
+| Add files | yes, up to a limit you set | yes, up to a monthly allowance you set |
+| List and open files | no | only in that folder |
+| Delete, or bring back what was deleted | no | no |
+| Anything else in your Pail | no | no |
+
+Whoever has the second one can read what's in that folder, so don't keep passwords there. You can stop either key at once, under
+Backups & agents. Both are kept in `~/.config/pail`.
 
 ## What leaves your computer
 
 Only to pailsafe.com and the storage addresses it hands out:
 
 - each file, encrypted with a key of its own, and its size
-- its name, folder and date, encrypted
-- both keys, sealed to your public key, which is part of the token. This program never has the secret half.
+- its name, folder and date, and which AI saved it, encrypted
+- both keys to a copy, sealed to your public key, which is part of the key for copies. This program never has the secret half.
+- both keys to a file in the AI folder, encrypted with the folder's key. Pail's server never gets that one.
 - a code that's the same for each version of one file, so old versions can be cleared. It says nothing about the name.
 
-There's no telemetry. What it has sent is remembered in a small file on your computer (`~/.local/state/pail`), and the
-token is in `~/.config/pail`.
+There's no telemetry. What it has sent is remembered in a small file on your computer (`~/.local/state/pail`).
 
-The code is short enough to read: [`src/upload.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/upload.ts) has every call it can make,
-[`src/crypto.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/crypto.ts) the encryption (libsodium), and
-[`test/pailsafe.test.mjs`](https://github.com/pailsafe/pailsafe/blob/main/test/pailsafe.test.mjs) opens what was sent with nothing but libsodium.
+The code is short enough to read: [`src/upload.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/upload.ts) and
+[`src/ai-folder.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/ai-folder.ts) have every call it can make,
+[`src/crypto.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/crypto.ts) the encryption (libsodium),
+[`src/connection.ts`](https://github.com/pailsafe/pailsafe/blob/main/src/connection.ts) how the browser hands over the keys, and
+[`test/stand-in.mjs`](https://github.com/pailsafe/pailsafe/blob/main/test/stand-in.mjs) opens what was sent with nothing but libsodium.
 
 ## Check it yourself
 
-The program is one file. Building this code gives the same file, byte for byte, as the one on npm and at
+The program is one file. Building this code gives the same file, byte for byte, as the one on npm, in the plugin and at
 https://pailsafe.com/pailsafe.mjs:
 
 ```sh
@@ -67,11 +101,11 @@ node -e "console.log(require('crypto').createHash('sha256').update(require('fs')
 curl -s https://pailsafe.com/pailsafe.mjs | shasum -a 256
 ```
 
-What the server does with a token can't be checked from here. You can try it: ask it to list or delete with your own token.
+What the server does with a key can't be checked from here. You can try it: ask it to list or delete with your own.
 
 ## About this repository
 
-It holds the uploader. Pail itself (the website, the server and getting files back) isn't open source. Changes are made
+It holds the program that runs on your computer. Pail itself (the website and the server) isn't open source. Changes are made
 in Pail's own repository and copied here with each version, so please open an issue rather than a pull request.
 Found a security problem? See [SECURITY.md](https://github.com/pailsafe/pailsafe/blob/main/SECURITY.md).
 

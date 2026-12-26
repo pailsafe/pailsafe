@@ -1,12 +1,15 @@
 {
   "name": "pailsafe",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "mcpName": "io.github.pailsafe/pailsafe",
-  "description": "Encrypted folder backups that AI agents can add to but can't read, change or delete.",
+  "description": "Private storage your AIs share, and copies of your folders they can't delete. Encrypted, 5 GB free.",
   "keywords": [
-    "backup",
     "ai-agent",
+    "agent-storage",
+    "shared-files",
+    "handoff",
+    "backup",
     "mcp",
     "mcp-server",
     "claude-code",
@@ -19,7 +22,7 @@
     "safety",
     "pi-package"
   ],
-  "homepage": "https://pailsafe.com/agents/setup",
+  "homepage": "https://pailsafe.com/agents",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/pailsafe/pailsafe.git"
@@ -29,10 +32,12 @@
   "author": "Pail (https://pailsafe.com)",
   "type": "module",
   "exports": {
+    "./ai-folder": "./src/ai-folder.ts",
     "./config": "./src/config.ts",
+    "./connection": "./src/connection.ts",
+    "./copies": "./src/copies.ts",
     "./crypto": "./src/crypto.ts",
     "./folder": "./src/folder.ts",
-    "./program": "./src/pailsafe.ts",
     "./save": "./src/save.ts",
     "./upload": "./src/upload.ts"
   },

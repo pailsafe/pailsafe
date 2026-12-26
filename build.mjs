@@ -1,5 +1,5 @@
 // Builds dist/: the program as one file that needs only Node, and everything the
-// npm package and the MCP registry want with it. The same source gives the same
+// npm package and the MCP registry want with it. The Claude plugin gets the program too. The same source gives the same
 // file, byte for byte, on any computer, so anyone can check that the program they
 // were given is this code (README.md, "Check it yourself").
 //   node build.mjs [folder that should get the program and the licences too]
@@ -51,6 +51,11 @@ const notices = `pailsafe ${pkg.version} contains the packages below.\n\n${licen
 mkdirSync(dist, { recursive: true });
 writeFileSync(join(dist, "pailsafe.mjs"), code);
 writeFileSync(join(dist, "licenses.txt"), notices);
+writeFileSync(join(here, "plugin", "pailsafe.mjs"), code);
+writeFileSync(join(here, "plugin", "licenses.txt"), notices);
+writeFileSync(join(here, "plugin", "LICENSE"), read(join(here, "LICENSE")));
+const plugin = JSON.parse(read(join(here, "plugin", ".claude-plugin", "plugin.json")));
+if (plugin.version !== pkg.version) throw new Error(`The plugin says it's ${plugin.version}, and this is ${pkg.version}`);
 for (const f of ["README.md", "LICENSE", "skills"]) cpSync(join(here, f), join(dist, f), { recursive: true });
 
 // Everything is inside the one file, so the package asks npm for nothing else.
@@ -74,7 +79,10 @@ const entry = {
       version: pkg.version,
       transport: { type: "stdio" },
       packageArguments: [{ type: "positional", value: "mcp" }],
-      environmentVariables: [{ name: "PAIL_UPLOAD_TOKEN", description: "An upload token from Pail (Agents, then Upload tokens). Not needed once `pailsafe setup` has saved one.", isRequired: false, isSecret: true }],
+      environmentVariables: [
+        { name: "PAIL_UPLOAD_TOKEN", description: "Adds copies of folders. Not needed once `pailsafe connect` has saved one.", isRequired: false, isSecret: true },
+        { name: "PAIL_FOLDER_KEY", description: "Opens one AI folder. Not needed once `pailsafe connect` has saved one.", isRequired: false, isSecret: true },
+      ],
     },
   ],
 };

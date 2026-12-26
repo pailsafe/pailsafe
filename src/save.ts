@@ -8,7 +8,7 @@
 import { createContentHasher } from "./crypto";
 import { BLANK_PNG, createDepositClient, depositFiles, FileChangedError, fetchPut, PailApiError, parseUploadToken, type SourceFile } from "./upload";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -18,16 +18,16 @@ import { mapLimit, scanFolder, type SyncedFile } from "./folder";
 /** Pail refuses anything bigger (1 TB). */
 export const MAX_FILE_BYTES = 1024 ** 4;
 
-const readChunks = (path: string) => Readable.toWeb(createReadStream(path, { highWaterMark: 1024 * 1024 })) as ReadableStream<Uint8Array>;
+export const readChunks = (path: string) => Readable.toWeb(createReadStream(path, { highWaterMark: 1024 * 1024 })) as ReadableStream<Uint8Array>;
 
-async function contentHash(path: string) {
+export async function contentHash(path: string) {
   const hasher = await createContentHasher();
   for await (const chunk of readChunks(path) as unknown as AsyncIterable<Uint8Array>) hasher.update(chunk);
   return hasher.digest();
 }
 
 const ROOM_TO_LEAVE = 1024 ** 3;
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Hands `use` a copy of a file that's being written to, as it was at one moment:
@@ -35,7 +35,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * after the copy was made as the copy does. Null if it never held still. Not with
  * copyFile: on Windows that keeps the program the file belongs to from writing to it.
  */
-async function withSteadyCopy<T>(path: string, use: (copy: { path: string; size: number; hash: string }) => Promise<T>): Promise<T | null> {
+export async function withSteadyCopy<T>(path: string, use: (copy: { path: string; size: number; hash: string }) => Promise<T>): Promise<T | null> {
   const dir = await mkdtemp(join(tmpdir(), "pailsafe-"));
   try {
     const { bavail, bsize } = await statfs(dir);
@@ -74,6 +74,50 @@ async function readState(path: string, owner: string): Promise<State> {
   return { owner, files: Object.fromEntries(Object.entries(raw as Record<string, string>).map(([name, hash]) => [name, { hash, stamp: "" }])) };
 }
 
+const running = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/** Whether a program that's still running holds this lock. One left by a program that was stopped doesn't count. */
+async function held(lock: string) {
+  const touched = (await stat(lock).catch(() => null))?.mtimeMs;
+  if (touched === undefined || touched < Date.now() - 60_000) return false;
+  const pid = Number(await readFile(lock, "utf8").catch(() => ""));
+  return !(pid > 0) || running(pid);
+}
+
+/**
+ * One program at a time changes the file at `path`, on this computer. For a
+ * folder's notes that means one save at a time: two at once would send the same
+ * files twice. The next one waits, and then finds most of it done.
+ */
+export async function alone<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const lock = `${path}.lock`;
+  await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
+  for (;;) {
+    try {
+      await writeFile(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (await held(lock)) await pause(200);
+      else await rm(lock, { force: true });
+    }
+  }
+  const beat = setInterval(() => void utimes(lock, new Date(), new Date()).catch(() => {}), 10_000);
+  try {
+    return await work();
+  } finally {
+    clearInterval(beat);
+    await rm(lock, { force: true });
+  }
+}
+
 interface FolderOptions {
   folder: string;
   token: string;
@@ -88,13 +132,24 @@ interface Checked extends SyncedFile {
   hash: string;
 }
 
+const ownerOf = (token: string) => Buffer.from(parseUploadToken(token).publicKey).toString("base64url");
+
+/** When everything in the folder was last known to be saved, going by what this computer sent. */
+export async function lastSaved({ folder, token, statePath }: Pick<FolderOptions, "folder" | "token" | "statePath">) {
+  const { savedAt } = await readState(statePath ?? (await defaultStatePath(folder)), ownerOf(token));
+  return savedAt ? new Date(savedAt) : null;
+}
+
+/** Whether something on this computer is saving the folder right now. */
+export const beingSaved = async (folder: string) => held(`${await defaultStatePath(folder)}.lock`);
+
 /** Reads the folder and works out what isn't in Pail yet. */
 async function compare({ folder, token, prefix = basename(resolve(folder)), statePath }: FolderOptions) {
   const info = await stat(folder).catch(() => null);
   if (!info) throw new Error(`There's no folder at ${resolve(folder)}`);
   if (!info.isDirectory()) throw new Error(`${resolve(folder)} is a file. Give the folder it's in.`);
   const path = statePath ?? (await defaultStatePath(folder));
-  const state = await readState(path, Buffer.from(parseUploadToken(token).publicKey).toString("base64url"));
+  const state = await readState(path, ownerOf(token));
   const unreadable: { path: string; reason: string }[] = [];
   const files = await scanFolder(folder, (p, reason) => unreadable.push({ path: p, reason }));
   const checked = await mapLimit(files, 8, async (f): Promise<Checked | null> => {
@@ -137,15 +192,17 @@ export interface DepositProgress {
 /** Answers that would be the same for every file after this one: the token, the account or its room. */
 const stops = (err: unknown): err is PailApiError => err instanceof PailApiError && [401, 402, 403, 409, 413].includes(err.status);
 
-export async function depositFolder(
-  options: FolderOptions & {
-    baseUrl: string;
-    fetch?: typeof fetch;
-    progress?: DepositProgress;
-    /** Files per upload call. */
-    batch?: number;
-  },
-) {
+type DepositFolderOptions = FolderOptions & {
+  baseUrl: string;
+  fetch?: typeof fetch;
+  progress?: DepositProgress;
+  /** Files per upload call. */
+  batch?: number;
+};
+
+export const depositFolder = async (options: DepositFolderOptions) => alone(options.statePath ?? (await defaultStatePath(options.folder)), () => sendChanged(options));
+
+async function sendChanged(options: DepositFolderOptions) {
   const { token, baseUrl, progress = () => {}, batch = 20 } = options;
   const { state, statePath, scanned, readable, unreadable, fresh } = await compare(options);
   const dep = createDepositClient({ baseUrl, token, fetch: options.fetch });

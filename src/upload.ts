@@ -2,7 +2,8 @@
 // owner's public key, so there's no need to trust the server for it: each file's
 // keys are sealed to that key, and only the owner's own devices can open them.
 // These are all the calls the token is good for. None of them lists, reads,
-// changes or deletes anything that has arrived.
+// changes or deletes anything that has arrived. (An AI folder has its own key and
+// its own calls: ai-folder.ts.)
 //
 // Nothing here needs Node: Pail's web app sends files with the same code.
 
@@ -59,6 +60,35 @@ export interface ItemMeta {
   path?: string;
   /** Added through a collect link: the name the guest gave, if they gave one. */
   from?: string;
+  /** Saved in an AI folder: which program did it, as it calls itself. */
+  by?: string;
+}
+
+/**
+ * A file name that is only ever a name: no directories, no control characters,
+ * nothing a file system treats specially. Metadata is written by whoever added
+ * an item, so in a shared library it's another person's input.
+ */
+export function safeName(name: unknown): string {
+  const base = String(name ?? "")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/^\.+/, "")
+    .trim()
+    .slice(0, 200);
+  return base && base !== "." && base !== ".." ? base : "untitled";
+}
+
+/** A relative path that can't escape the folder it's restored into. */
+export function safePath(path: unknown): string | undefined {
+  if (typeof path !== "string") return undefined;
+  const parts = path
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .split(/[\\/]/)
+    .map((p) => p.trim())
+    .filter((p) => p && p !== "." && p !== "..");
+  return parts.length ? parts.map((p) => p.slice(0, 200)).join("/").slice(0, 1024) : undefined;
 }
 
 /** A 1×1 transparent PNG: files that aren't photos still need a preview, and this is the smallest one. */
@@ -315,6 +345,63 @@ export async function seriesOf(secret: string, path: string) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** A file's fresh keys, its previews and metadata encrypted with them, and the sizes to reserve for it. */
+export async function encryptFile(file: Pick<SourceFile, "originalBytes" | "preview" | "thumb">, meta: ItemMeta) {
+  const fileKey = await generateKey();
+  const previewKey = await generateKey();
+  const encryptedPreview = await encryptBytes(file.preview, previewKey);
+  const encryptedThumb = await encryptBytes(file.thumb, previewKey);
+  const sizes = { length: encryptedSize(file.originalBytes), originalBytes: file.originalBytes, previewBytes: encryptedPreview.length, thumbBytes: encryptedThumb.length };
+  return { fileKey, previewKey, encryptedPreview, encryptedThumb, sizes, meta: await sealJson(meta, previewKey) };
+}
+
+interface Reserved {
+  id: string;
+  original: UploadPlan;
+  preview: SignedRequest;
+  thumb: SignedRequest;
+}
+type Prepared = Parameters<typeof encryptOriginal>[0] & { encryptedPreview: Uint8Array; encryptedThumb: Uint8Array };
+
+/**
+ * Sends files into the places reserved for them, each as its own object. If one
+ * fails, those that had arrived whole are still kept, and the rest are cancelled.
+ */
+export async function sendFiles<T>(
+  slots: readonly Reserved[],
+  prepared: readonly Prepared[],
+  put: PutFn,
+  calls: { parts: (id: string, parts: number[]) => Promise<{ parts: SignedRequest[] }>; complete: (ids: string[]) => Promise<T>; cancel: (ids: string[]) => Promise<unknown> },
+  onSent: (bytes: number) => void = () => {},
+): Promise<T> {
+  const finished: string[] = [];
+  let sentBefore = 0;
+  try {
+    for (const [i, slot] of slots.entries()) {
+      const p = prepared[i]!;
+      const writer = objectWriter({
+        plan: slot.original,
+        size: p.upload.length,
+        put,
+        signParts: (n) => calls.parts(slot.id, n).then((r) => r.parts),
+        onSent: (bytes) => onSent(sentBefore + bytes),
+      });
+      await encryptOriginal(p, (chunk) => writer.write(chunk));
+      await writer.close();
+      await withRetries(() => put(slot.preview, p.encryptedPreview, p.encryptedPreview.length));
+      await withRetries(() => put(slot.thumb, p.encryptedThumb, p.encryptedThumb.length));
+      sentBefore += p.upload.length;
+      finished.push(slot.id);
+    }
+    return await calls.complete(finished);
+  } catch (err) {
+    const unfinished = slots.map((s) => s.id).filter((id) => !finished.includes(id));
+    if (finished.length > 0) await calls.complete(finished).catch(() => {});
+    if (unfinished.length > 0) await calls.cancel(unfinished).catch(() => {});
+    throw err;
+  }
+}
+
 /** A file to send. It gets its fingerprint when one of the owner's devices takes it in. */
 export type DepositSource = Omit<SourceFile, "fingerprint">;
 
@@ -327,48 +414,17 @@ export async function depositFiles(dep: DepositClient, put: PutFn, files: readon
   const prepared = await Promise.all(
     files.map(async (file) => {
       if (!guest && !file.contentHash) throw new Error(`${file.meta.name}: a content hash is needed`);
-      const fileKey = await generateKey();
-      const previewKey = await generateKey();
-      const encryptedPreview = await encryptBytes(file.preview, previewKey);
-      const encryptedThumb = await encryptBytes(file.thumb, previewKey);
+      const e = await encryptFile(file, guest ? file.meta : { ...file.meta, contentHash: file.contentHash });
       const upload: DepositUpload = {
-        length: encryptedSize(file.originalBytes),
-        originalBytes: file.originalBytes,
-        previewBytes: encryptedPreview.length,
-        thumbBytes: encryptedThumb.length,
-        sealedFileKey: await sealKeyTo(fileKey, dep.publicKey, "deposit-file-key"),
-        sealedPreviewKey: await sealKeyTo(previewKey, dep.publicKey, "deposit-preview-key"),
-        meta: await sealJson(guest ? file.meta : { ...file.meta, contentHash: file.contentHash }, previewKey),
+        ...e.sizes,
+        sealedFileKey: await sealKeyTo(e.fileKey, dep.publicKey, "deposit-file-key"),
+        sealedPreviewKey: await sealKeyTo(e.previewKey, dep.publicKey, "deposit-preview-key"),
+        meta: e.meta,
         ...(guest ? {} : { series: await seriesOf(dep.secret, file.meta.path ?? file.meta.name) }),
       };
-      return { file, fileKey, upload, encryptedPreview, encryptedThumb };
+      return { ...e, file, upload };
     }),
   );
-  const { items: slots } = await dep.create(prepared.map((p) => p.upload));
-  const finished: string[] = [];
-  let sentBefore = 0;
-  try {
-    for (const [i, slot] of slots.entries()) {
-      const p = prepared[i]!;
-      const writer = objectWriter({
-        plan: slot.original,
-        size: p.upload.length,
-        put,
-        signParts: (n) => dep.parts(slot.depositId, n).then((r) => r.parts),
-        onSent: (bytes) => onSent(sentBefore + bytes),
-      });
-      await encryptOriginal(p, (chunk) => writer.write(chunk));
-      await writer.close();
-      await withRetries(() => put(slot.preview, p.encryptedPreview, p.encryptedPreview.length));
-      await withRetries(() => put(slot.thumb, p.encryptedThumb, p.encryptedThumb.length));
-      sentBefore += p.upload.length;
-      finished.push(slot.depositId);
-    }
-    return await dep.complete(finished);
-  } catch (err) {
-    const unfinished = slots.map((s) => s.depositId).filter((id) => !finished.includes(id));
-    if (finished.length > 0) await dep.complete(finished).catch(() => {});
-    if (unfinished.length > 0) await dep.cancel(unfinished).catch(() => {});
-    throw err;
-  }
+  const { items } = await dep.create(prepared.map((p) => p.upload));
+  return sendFiles(items.map(({ depositId, ...slot }) => ({ id: depositId, ...slot })), prepared, put, dep, onSent);
 }
