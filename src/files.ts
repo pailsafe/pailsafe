@@ -9,7 +9,9 @@ import { pipeline } from "node:stream/promises";
 import { createFolderClient, newest, type FolderClient, type FolderFile, type FolderSource } from "./ai-folder";
 import { folderKey, Problem, server } from "./config";
 import { concat, contentHashOf } from "./crypto";
-import { mapLimit, scanFolder } from "./folder";
+import { mapLimit } from "./folder";
+import { readProject } from "./project";
+import { allRules } from "./rules";
 import { contentHash, MAX_FILE_BYTES, readChunks, stops, withSteadyCopy } from "./save";
 import { FileChangedError, safePath } from "./upload";
 
@@ -101,9 +103,13 @@ export function openFolder(by: () => string) {
 
   /** A whole folder from this computer. What's there already and the same isn't sent again, so one that was cut short can be run again. */
   const saveAll = async (local: string, target: string, replace: boolean) => {
-    const failed: string[] = [];
-    const files = await scanFolder(local, (path, reason) => failed.push(`${path}: ${reason}`));
-    if (files.length === 0) throw new Problem(`There's nothing to save in ${local}.`);
+    const { files, leftOut, unreadable, links } = await readProject(local, await allRules());
+    const failed = [
+      ...unreadable.map((u) => `${u.path}: ${u.reason}`),
+      ...leftOut.filter((l) => l.why === "undecided").map((l) => `${l.path}: it's big, and Git ignores it or couldn't say. To save it all the same, put it by itself`),
+    ];
+    const again = [...leftOut.filter((l) => l.why !== "undecided").map((l) => l.path), ...links.map((l) => `${l.path} (a link to ${l.to})`)];
+    if (files.length === 0 && failed.length === 0) throw new Problem(`There's nothing to save in ${local}${again.length ? `: ${again.slice(0, 10).join(", ")} ${again.length === 1 ? "is" : "are"} left out, because a tool can make it again or a rule says so` : ""}.`);
     const folder = await client();
     const there = new Map(newest(await folder.list()).map((f) => [f.path, f]));
     const differ: string[] = [];
@@ -134,6 +140,7 @@ export function openFolder(by: () => string) {
     const some = (paths: string[]) => `${paths.slice(0, 10).join("\n")}${paths.length > 10 ? `\nand ${paths.length - 10} more` : ""}`;
     const said = [
       `Saved ${plural(saved)} in ${target}, ${size(bytes)}.${same ? ` ${plural(same)} ${same === 1 ? "was" : "were"} there already.` : ""}`,
+      ...(again.length ? [`Left out: ${again.slice(0, 10).join(", ")}${again.length > 10 ? ` and ${again.length - 10} more` : ""}.`] : []),
       ...(differ.length ? [`${plural(differ.length)} left alone, because there's a different one in the folder. Save with replace to put yours in its place; the earlier version is kept.\n${some(differ)}`] : []),
       ...(failed.length ? [`${plural(failed.length)} NOT saved:\n${some(failed)}`] : []),
       ...(stopped ? [`Then it stopped: ${(stopped as Error).message} Run it again to save the rest: what's there isn't sent twice.`] : []),

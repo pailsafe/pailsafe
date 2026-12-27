@@ -10,40 +10,50 @@
 // time, so the save goes on after this has stopped waiting for it.
 
 import { spawn } from "node:child_process";
-import { stat, writeFile } from "node:fs/promises";
+import { realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { protectedFolders, uploadToken, type ProtectedFolder } from "./config";
-import { save } from "./copies";
+import { save, type Saved } from "./copies";
 import { pause } from "./keep";
 import { pickUp, sendWhenQuiet, writeDown, type SessionInput } from "./notes";
 import { beingSaved, defaultStatePath, lastSaved } from "./save";
+import type { Shell } from "./shell";
+import { threatened, type Uncopied } from "./threat";
 
 interface HookInput extends SessionInput {
   tool_name?: string;
   tool_input?: { command?: string; file_path?: string; notebook_path?: string };
 }
 
-/** Commands whose point is to delete, move or overwrite. Too many is fine: one that isn't costs a quick check. */
-const DESTRUCTIVE = [
-  /(^|[\s;&|(){}`"'/\\])(rm|rmdir|unlink|shred|trash|trash-put|mv|dd|truncate|del|erase|rd|ri|move|mi|ren|rni|rimraf)(\.exe)?(?=$|[\s;&|)"'`])/i,
-  /\b(remove|move|rename|clear)-(item|content)\b/i,
-  /\bfind\b[\s\S]*\s-(delete|exec|execdir|ok)\b/i,
-  /\bxargs\b/i,
-  /\brsync\b[\s\S]*--(delete|remove-source)/i,
-  /\brobocopy\b[\s\S]*\/(mir|purge|mov|move)\b/i,
-  /\brclone\s+(sync|move|delete|purge)/i,
-  /\bgit\b[\s\S]*\b(clean|reset|checkout|restore|switch|stash|rm)\b/i,
-  /\b(sed|perl|ruby)\b[^|;&]*\s-\w*i/,
-  /\b(rmtree|rmSync|rmdirSync|unlinkSync|removedirs|os\.remove|fs\.rm|shutil\.move)\b|\.(unlink|delete)\(/i,
+/** Commands whose point is to delete, move or overwrite. Too many is fine: one that isn't costs a quick check. With two, the second has to come after the first. */
+const DESTRUCTIVE: [RegExp, RegExp?][] = [
+  [/(^|[\s;&|(){}`"'/\\])(rm|rmdir|unlink|shred|trash|trash-put|mv|dd|truncate|del|erase|rd|ri|move|mi|ren|rni|rimraf|del-cli)(\.exe)?(?=$|[\s;&|)"'`])/i],
+  [/\b(remove|move|rename|clear)-(item|content)\b/i],
+  [/\bfind\b/i, /\s-(delete|exec|execdir|ok|okdir)\b/i],
+  [/\bxargs\b/i],
+  [/\brsync\b/i, /--(del|remove-source)/i],
+  [/\brobocopy\b/i, /\/(mir|purge|mov|move)\b/i],
+  [/\brclone\s+(sync|move|delete|purge)/i],
+  [/\baws\b/i, /\bs3\s+sync\b[^]*--delete/i],
+  [/\bg(sutil|cloud)\b/i, /\brsync\b[^]*\s-(\w*d|-delete)/i],
+  [/\bgit\b/i, /\b(clean|reset|checkout|restore|switch|stash|rm|worktree)\b/i],
+  [/\b(sed|perl|ruby)\b/, /\s-\w*i/],
+  [/\b(rmtree|rmSync|rmdirSync|unlinkSync|removeSync|removedirs|remove_dir_all|remove_file|RemoveAll|emptyDir(Sync)?|rm_rf|rm_r|rm_f|os\.remove|fs\.rm|shutil\.move)\b|(\.|::)(unlink|delete)\(|\brm\(/i],
 ];
+const isDestructive = (command: string) =>
+  DESTRUCTIVE.some(([first, then]) => {
+    const m = first.exec(command);
+    return m !== null && (!then || then.test(command.slice(m.index)));
+  });
 const READS = new Set("ls dir cat type head tail less more wc grep egrep fgrep rg ag find fd tree pwd cd echo printf date whoami which where file stat du df ps uname true sleep get-childitem get-content select-string get-item test-path get-location measure-object".split(" "));
 
 /** How a command could matter to files: not at all, maybe, or by its nature. */
 export function risk(command: string): "none" | "some" | "high" {
-  if (DESTRUCTIVE.some((p) => p.test(command))) return "high";
+  if (isDestructive(command)) return "high";
   const parts = command.split(/[;&|\n]+/).map((p) => p.trim()).filter(Boolean);
   return !command.includes(">") && parts.every((p) => READS.has(p.split(/\s/)[0]!.toLowerCase())) ? "none" : "some";
 }
@@ -78,17 +88,66 @@ const MOMENT_MS = Math.min(5_000, PATIENCE_MS);
 
 const say = (output: object) => new Promise<void>((done) => process.stdout.write(`${JSON.stringify(output)}\n`, () => done()));
 
-interface Saved {
-  allSaved: boolean;
-  uploaded: number;
-  text: string;
+const failure = (text: string): Saved => ({ allSaved: false, hasFailed: true, isHeld: false, uploaded: 0, uncopied: [], summary: text, text });
+/** What an owner is asked is read, so it doesn't go on for ever. */
+const short = (text: string) => (text.length > 2_000 ? `${text.slice(0, 2_000)}…` : text);
+const ask = (why: string) => say({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: short(why) } });
+/** A path as it was given, and where it really is, if a link or a short name leads there. */
+const both = async (path: string) => [...new Set([path, await realpath(path).catch(() => path)])];
+
+/** A path in a command that's really somewhere else. */
+interface Alias {
+  said: string;
+  real: string;
+}
+const isWindows = process.platform === "win32";
+const isSame = (a: string, b: string) => (isWindows ? a.toLowerCase() === b.toLowerCase() : a === b);
+/** More paths than this aren't looked up. A command with that many has them from a list of files. */
+const MOST_PATHS = 500;
+/** Nor is one waited for longer than this, for a drive that doesn't answer. */
+const LOOKUP_MS = 2_000;
+/** A command is read in a few milliseconds. One that takes this long is made to be hard. */
+const READING_MS = 5_000;
+/** On Windows, the computer a path is on: \\server\share. Only looking there can take long, and says who's looking. */
+const serverOf = (path: string) => (isWindows ? /^[\\/]{2}([^\\/?.][^\\/]*)/.exec(path)?.[1]?.toLowerCase() : undefined);
+
+/** The links and short names that a command goes through, as far as they're written out in it. */
+export async function aliases(command: string, cwds: string[], folders: string[] = []): Promise<Alias[]> {
+  const servers = new Set([...cwds, ...folders].map(serverOf));
+  const quoted = [...command.matchAll(/"([^"\n]+)"|'([^'\n]+)'/g)].map((m) => m[1] ?? m[2]!);
+  // With what's in front of a wildcard or something that's filled in, which can be a link too.
+  const words = [...quoted, ...command.split(/[\s"'`;|&()=<>,]+/)].map((w) => w.replace(/^(\$PWD|\$\{PWD\}|\$pwd|%cd%)(?=[\\/])/i, ".").replace(/[*?[{$%][^]*$/, ""));
+  const paths = new Set<string>();
+  for (const w of words) {
+    if (!w || w.length > 4_000 || w.startsWith("-") || paths.size >= MOST_PATHS) continue;
+    const own = isWindows ? w.replace(/^(?:\/mnt)?\/([a-z])(?=\/|$)/i, "$1:/").replace(/^[\\/]{2}\?[\\/]/, "") : w;
+    if (/^~(?=$|[\\/])/.test(own)) paths.add(join(homedir(), own.slice(1)));
+    else for (const cwd of cwds) paths.add(resolve(cwd, own));
+  }
+  const late = pause(LOOKUP_MS).then((): Alias[] => []);
+  const find = async (path: string): Promise<Alias[]> => {
+      // As far as it's there.
+      for (let said = path; ; said = dirname(said)) {
+        let real = await realpath(said).catch(() => null);
+        if (real !== null) {
+          if (isSame(real, said)) return [];
+          // What's the same at the end isn't where they part.
+          while (isSame(basename(said), basename(real)) && dirname(said) !== said && dirname(real) !== real) [said, real] = [dirname(said), dirname(real)];
+          return [{ said, real }];
+        }
+        if (dirname(said) === said) return [];
+      }
+  };
+  const near = [...paths].filter((path) => servers.has(serverOf(path)) || serverOf(path) === undefined);
+  const found = await Promise.all(near.map((path) => Promise.race([find(path), late])));
+  return [...new Map(found.flat().map((a) => [`${a.said}\n${a.real}`, a])).values()];
 }
 
 /** The other end of `saveApart`: saves one folder, and says how it's going for as long as anyone listens. */
 async function saveAndTell(folder: string, name: string) {
   process.stdout.on("error", () => {});
   const tell = (line: { progress: string }) => void say(line);
-  await say(await save(folder, name, (progress) => tell({ progress })).catch((err: unknown) => ({ allSaved: false, uploaded: 0, text: err instanceof Error ? err.message : String(err) })));
+  await say(await save(folder, name, (progress) => tell({ progress })).catch((err: unknown) => failure(err instanceof Error ? err.message : String(err))));
 }
 
 /** Saves a folder in a program of its own, and waits for it until then. Null if it's still going. */
@@ -100,7 +159,7 @@ async function saveApart({ folder, name }: ProtectedFolder, until: number): Prom
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "hook", "save", folder, name], { detached: true, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   let still = "";
   const over = new Promise<Saved>((done) => {
-    const failed = (text: string) => done({ allSaved: false, uploaded: 0, text });
+    const failed = (text: string) => done(failure(text));
     child.on("error", (err) => failed(err.message));
     child.on("close", () => failed("Saving it stopped halfway."));
     createInterface({ input: child.stdout }).on("line", (line) => {
@@ -126,6 +185,25 @@ async function recentlySeenTo(folder: string) {
 }
 const isThere = async (folder: string) => (await stat(folder).catch(() => null)) !== null;
 
+/** What a command could delete that there's no copy of. If the command can't be made sense of, that's all of it. */
+export async function losing<T extends Uncopied & { folder: string }>(command: string, cwd: string, all: T[], shell: Shell, links: Alias[]): Promise<T[]> {
+  const real = new Map(await Promise.all([...new Set(all.map((u) => u.folder))].map(async (f) => [f, (await both(f)).at(-1)!] as const)));
+  const places = all.flatMap((of) => {
+    const own = join(real.get(of.folder)!, relative(of.folder, of.path));
+    // The same by way of a link: to something it's in, or to something in it.
+    const linked = links.flatMap((l) => (inside(own, l.real) ? [join(l.said, relative(l.real, own))] : of.isFolder && inside(l.real, own) ? [l.said] : []));
+    return [...new Set([of.path, own, ...linked])].map((path) => ({ ...of, path, of }));
+  });
+  try {
+    // This way it's also over in time if it's stuck, which a timer couldn't do.
+    const find = () => threatened(command, cwd, places, shell);
+    const lost = runInNewContext("find()", { find }, { timeout: READING_MS }) as typeof places;
+    return [...new Set(lost.map((p) => p.of))];
+  } catch {
+    return all;
+  }
+}
+
 async function beforeTool(input: HookInput, folders: ProtectedFolder[]) {
   const cwd = resolve(input.cwd ?? ".");
   const path = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
@@ -133,9 +211,12 @@ async function beforeTool(input: HookInput, folders: ProtectedFolder[]) {
   const level = path ? "some" : risk(command);
   if (level === "none") return;
   const until = Date.now() + (level === "high" ? PATIENCE_MS : MOMENT_MS);
+  const cwds = await both(cwd);
+  const links = path ? [] : await aliases(command, cwds, folders.map((f) => f.folder));
   const at: ProtectedFolder[] = [];
   for (const f of folders) {
-    if (!(path ? inside(resolve(cwd, path), f.folder) : reaches(command, cwd, f.folder))) continue;
+    const folder = await both(f.folder);
+    if (!folder.some((to) => (path ? inside(resolve(cwd, path), to) : cwds.some((from) => reaches(command, from, to)) || links.some((l) => inside(l.real, to) || inside(to, l.real))))) continue;
     // Gone, or on a drive that isn't plugged in: there's nothing to save, and the start of a session is when that's said.
     if (!(await isThere(f.folder))) continue;
     if (level === "some") {
@@ -145,13 +226,22 @@ async function beforeTool(input: HookInput, folders: ProtectedFolder[]) {
     at.push(f);
   }
   const results = await Promise.all(at.map(async (f) => ({ folder: f.folder, r: await saveApart(f, until) })));
-  const unsaved = results.filter(({ r }) => !("allSaved" in r && r.allSaved));
+  const unsaved = results.filter(({ r }) => "still" in r || r.hasFailed);
   // Something that only might touch the files isn't worth stopping for.
   if (unsaved.length > 0 && level === "high") {
     const why = unsaved.map(({ r }) => ("still" in r ? `Pail is still saving it${/ of /.test(r.still) ? ` (${r.still} files so far)` : ""}, and goes on while you decide.` : r.text));
-    return say({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `This command could change files in ${unsaved.map((u) => u.folder).join(" and ")}, and Pail doesn't have a copy of all of them yet. ${why.join(" ")}` } });
+    return ask(`This command could change files in ${unsaved.map((u) => u.folder).join(" and ")}, and Pail doesn't have a copy of all of them yet. ${why.join(" ")}`);
   }
-  const saved = results.flatMap(({ r }) => ("allSaved" in r && r.allSaved && r.uploaded > 0 ? [r.text] : []));
+  if (level === "high") {
+    // The copy is up to date, but not everything is in it.
+    const all = results.flatMap(({ folder, r }) => ("uncopied" in r ? r.uncopied.map((u) => ({ ...u, folder })) : []));
+    const lost = await losing(command, cwds.at(-1)!, all, input.tool_name === "PowerShell" ? "powershell" : "bash", links);
+    if (lost.length > 0) {
+      const what = lost.slice(0, 5).map((l) => `${l.path} (${l.isUndecided ? "nobody has decided whether to copy it" : /[\\/]\.(git|hg|svn)$/.test(l.path) ? "the project's history, with any commits that aren't pushed" : "its owner chose to leave it out"})`);
+      return ask(`This command could delete something Pail has no copy of: ${what.join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.`);
+    }
+  }
+  const saved = results.flatMap(({ r }) => ("uploaded" in r && r.uploaded > 0 ? [r.summary] : []));
   if (saved.length > 0) await say({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: `Before this ran, Pail saved a copy. ${saved.join(" ")}` } });
 }
 
@@ -161,7 +251,10 @@ async function atStart(folders: ProtectedFolder[]) {
     folders.map(async (f) => {
       if (!(await isThere(f.folder))) return [`${f.folder} isn't there. If it's gone for good: npx pailsafe unprotect "${f.folder}"`];
       const r = await saveApart(f, until);
-      return "allSaved" in r && !r.allSaved ? [`${f.folder}: ${r.text}`] : [];
+      if ("still" in r || r.allSaved) return [];
+      if (r.hasFailed) return [`${f.folder}: ${r.text}`];
+      const undecided = r.uncopied.filter((u) => u.isUndecided).map((u) => relative(f.folder, u.path));
+      return [`${f.folder}: ${undecided.slice(0, 5).join(", ")}${undecided.length > 5 ? ` and ${undecided.length - 5} more` : ""} ${undecided.length === 1 ? "isn't" : "aren't"} copied until you decide. Tell your AI whether a tool can make ${undecided.length === 1 ? "it" : "them"} again, or to copy or leave out.`];
     }),
   );
   if (problems.flat().length > 0) await say({ systemMessage: `Pail couldn't save everything it looks after.\n${problems.flat().join("\n")}` });
@@ -188,6 +281,6 @@ export async function hook([what, folder, name]: string[]) {
     // Ending with an error would stop every command there is, the one that puts this right too.
     const why = err instanceof Error ? err.message : String(err);
     if (!before) await say({ systemMessage: why });
-    else if (risk(input.tool_input?.command ?? "") === "high") await say({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `This command could delete files, and Pail couldn't save a copy first. ${why}` } });
+    else if (risk(input.tool_input?.command ?? "") === "high") await ask(`This command could delete files, and Pail couldn't save a copy first. ${why}`);
   }
 }

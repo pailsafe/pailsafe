@@ -78,7 +78,31 @@ As tools: `save_copy`, `check_copy`, `protect_folder`.
 - Any kind of file works. One that changes while it's being saved is sent as it was at one moment, or reported as not saved.
 - For a database, save an export (`pg_dump`, `mysqldump`, `sqlite3 app.db ".backup copy.db"`), not the files a running server is using.
   Those only make sense together, and each is saved on its own.
-- `.git` and `node_modules` folders and empty files are left out.
+
+### What goes in
+
+Nobody wants a gigabyte of build output backed up, and nobody wants to find out that something was skipped. So the project
+says what's what, and you have the last word:
+
+- Left out: `.git`, `node_modules`, empty and temporary files (`*.tmp`, `*.part`, `*.swp`, `*~`), and folders that a tool marks as
+  its own to make again (with a [CACHEDIR.TAG](https://bford.info/cachedir/), as Cargo does).
+- What Git ignores is copied when it's small, because it can be the only one there is, like a `.env` file. When it's over
+  25 MB, or when Git can't say, it waits until you've said what it is. The first time, nothing is sent before that.
+- You can say it for a folder, or for all of them with `--everywhere`, written as in a `.gitignore`:
+
+```sh
+npx pailsafe check ~/code/shop --rebuildable .next/ --leave-out .pgdata/     # how it would turn out; sends and keeps nothing
+npx pailsafe protect ~/code/shop --rebuildable .next/ --leave-out .pgdata/   # do it, and remember that
+npx pailsafe protect ~/code/shop --copy uploads/                             # copy it, whatever Git says
+npx pailsafe rules                                                           # what you've said so far
+```
+
+`.next/` or `*.log` is about that name anywhere in the folder, and `/dist/` or `apps/web/public/` about that one place. Of two rules
+about the same thing the last one counts, and one for a folder counts for more than one for them all.
+
+Every save says what it left out. With the Claude Code plugin you're asked before a command deletes something there's no copy
+of, `.git` included, unless it's `rebuildable`. It reads the command as Bash or PowerShell would, with its pipes, loops and
+variables, but it can't see what a script does by itself, or that a program writes over a file.
 
 It's an early version. Needs Node.js 22 or newer, on Windows, macOS or Linux. Everything else, including prices and how to get
 a folder back as it was: https://pailsafe.com/agents/setup

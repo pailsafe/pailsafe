@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, afterEach, before, test } from "node:test";
 import { standIn } from "./stand-in.mjs";
 
 let pail, run, folder, openCopy, keys, work, env, close;
@@ -14,6 +14,15 @@ before(async () => {
   assert.equal((await run(["setup"], keys.uploadToken)).code, 0);
 });
 after(() => close());
+
+/** Uploads that Pail doesn't answer yet. Whatever a test finds, the next one starts without them. */
+const held = [];
+const hold = () => (pail.onUpload = () => new Promise((go) => held.push(go)));
+const letGo = () => {
+  pail.onUpload = null;
+  for (const go of held.splice(0)) go();
+};
+afterEach(letGo);
 
 /** What Claude Code gets back: null if the hook had nothing to say. */
 async function hook(input, options) {
@@ -47,6 +56,13 @@ test("protecting a folder saves it, and it can be listed and undone", async () =
   assert.match(r.out, /Saved 2 files[^]*saves what changes in it by itself/);
   assert.equal((await run(["protect"])).out.trim(), photos);
   assert.deepEqual(savedPaths(), ["2019/beach.jpg", "2020/snow.jpg"]);
+});
+
+test("a path on another computer isn't looked up before anyone has agreed to the command", { skip: process.platform !== "win32" }, async () => {
+  // Nothing answers there, and Windows takes 20 seconds to find that out.
+  const from = Date.now();
+  await bash(`rm -rf "\\\\\\\\192.0.2.1\\\\share\\\\x" ${photos}/nothing`);
+  assert.ok(Date.now() - from < 10_000, `${Date.now() - from} ms`);
 });
 
 test("before a command that deletes, what changed is saved, and the command is left to the usual rules", async () => {
@@ -119,22 +135,22 @@ test("nor does it wait for ever for a big one, which isn't cut off and holds not
   const snow = "even more snow";
   await writeFile(join(photos, "2020", "snow.jpg"), snow);
   await longAgo();
-  let go;
-  let uploads = 0;
-  pail.onUpload = () => (uploads++, new Promise((resolve) => (go = resolve)));
+  hold();
   const quick = { run: { env: { ...env, PAIL_HOOK_PATIENCE_MS: "1500" } } };
   // Something that only might matter gets it going, and is held up for a moment, once.
   assert.equal(await bash("npm test", { input: { cwd: photos }, ...quick }), null);
-  const started = performance.now();
-  for (const command of ["git status", "npm run build", "node -v"]) assert.equal(await bash(command, { input: { cwd: photos } }), null, command);
-  assert.ok(performance.now() - started < 4_000);
+  for (const command of ["git status", "npm run build", "node -v"]) {
+    const started = performance.now();
+    assert.equal(await bash(command, { input: { cwd: photos } }), null, command);
+    // Being held up takes 5 seconds.
+    assert.ok(performance.now() - started < 4_900, command);
+  }
   const said = await bash("rm -rf Photos", quick);
   assert.equal(said.hookSpecificOutput.permissionDecision, "ask");
   assert.match(said.hookSpecificOutput.permissionDecisionReason, /still saving it/);
   // All that time it was the same upload, and it gets there.
-  assert.equal(uploads, 1);
-  pail.onUpload = null;
-  go();
+  assert.equal(held.length, 1);
+  letGo();
   assert.equal(await bash("rm -rf Photos"), null);
   assert.ok([...pail.uploads.values()].some((u) => u.done && openCopy(u).bytes.toString() === snow));
 });
@@ -146,14 +162,13 @@ test("folders share one wait, and two that are chosen at once are both kept", as
   assert.deepEqual((await run(["protect"])).out.trim().split("\n").sort(), [photos, ...folders].sort());
 
   for (const f of folders) await writeFile(join(f, "a.txt"), "changed");
-  const waiting = [];
-  pail.onUpload = () => new Promise((resolve) => waiting.push(resolve));
+  hold();
   const started = performance.now();
-  const said = await bash("rm -rf *", { run: { env: { ...env, PAIL_HOOK_PATIENCE_MS: "1500" } } });
-  assert.ok(performance.now() - started < 4_000);
+  const said = await bash("rm -rf *", { run: { env: { ...env, PAIL_HOOK_PATIENCE_MS: "3000" } } });
+  // One after the other would be 9 seconds.
+  assert.ok(performance.now() - started < 8_900);
   for (const n of names) assert.match(said.hookSpecificOutput.permissionDecisionReason, new RegExp(`\\b${n}\\b`));
-  pail.onUpload = null;
-  waiting.forEach((go) => go());
+  letGo();
   assert.equal(await bash("rm -rf *"), null);
 
   // One that's gone is only spoken of when a session starts.

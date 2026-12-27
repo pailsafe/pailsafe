@@ -16,6 +16,8 @@ import { pipeline } from "node:stream/promises";
 import { stateDir } from "./config";
 import { mapLimit, scanFolder, type SyncedFile } from "./folder";
 import { keep, kept, patiently, pause } from "./keep";
+import { readProject, type Project } from "./project";
+import type { Rule } from "./rules";
 
 /** Pail refuses anything bigger (1 TB). */
 export const MAX_FILE_BYTES = 1024 ** 4;
@@ -84,10 +86,10 @@ const running = (pid: number) => {
   }
 };
 
-/** Whether a program that's still running holds this lock. One left by a program that was stopped doesn't count. */
 /** Whether a program on this computer is at work on the file at `path` right now (`alone`). */
 export const beingChanged = (path: string) => held(`${path}.lock`);
 
+/** Whether a program that's still running holds this lock. One left by a program that was stopped doesn't count. */
 async function held(lock: string) {
   const touched = (await stat(lock).catch(() => null))?.mtimeMs;
   if (touched === undefined || touched < Date.now() - 60_000) return false;
@@ -128,6 +130,10 @@ interface FolderOptions {
   /** Put in front of every path in Pail, e.g. "dragonwilds", so files from different machines don't mix. */
   prefix?: string;
   statePath?: string;
+  /** What its owner said about what to copy. With these, even if there are none, the project has a say in it too (project.ts). Without, it's everything. */
+  rules?: Rule[];
+  /** The first time, sends nothing if there's something its owner has to decide. */
+  holdsFirst?: boolean;
 }
 
 interface Checked extends SyncedFile {
@@ -144,18 +150,23 @@ export async function lastSaved({ folder, token, statePath }: Pick<FolderOptions
   return savedAt ? new Date(savedAt) : null;
 }
 
+export const isUndecided = (project: Project) => project.leftOut.some((l) => l.why === "undecided");
+
 /** Whether something on this computer is saving the folder right now. */
 export const beingSaved = async (folder: string) => beingChanged(await defaultStatePath(folder));
 
 /** Reads the folder and works out what isn't in Pail yet. */
-async function compare({ folder, token, prefix = basename(resolve(folder)), statePath }: FolderOptions) {
+async function compare({ folder, token, prefix = basename(resolve(folder)), statePath, rules, holdsFirst }: FolderOptions) {
   const info = await stat(folder).catch(() => null);
   if (!info) throw new Error(`There's no folder at ${resolve(folder)}`);
   if (!info.isDirectory()) throw new Error(`${resolve(folder)} is a file. Give the folder it's in.`);
   const path = statePath ?? (await defaultStatePath(folder));
   const state = await readState(path, ownerOf(token));
   const unreadable: { path: string; reason: string }[] = [];
-  const files = await scanFolder(folder, (p, reason) => unreadable.push({ path: p, reason }));
+  const project: Project = rules ? await readProject(folder, rules) : { files: await scanFolder(folder, (p, reason) => unreadable.push({ path: p, reason })), leftOut: [], unreadable: [], links: [], small: [], silent: [], used: new Set() };
+  const { files } = project;
+  for (const u of project.unreadable) unreadable.push(u);
+  if (holdsFirst && Object.keys(state.files).length === 0 && isUndecided(project)) return { state, statePath: path, scanned: files.length, readable: [], unreadable: [], project, fresh: [], isHeld: true };
   const checked = await mapLimit(files, 8, async (f): Promise<Checked | null> => {
     const name = prefix ? `${prefix}/${f.path}` : f.path;
     if (f.size > MAX_FILE_BYTES) {
@@ -172,21 +183,25 @@ async function compare({ folder, token, prefix = basename(resolve(folder)), stat
     }
   });
   const readable = checked.filter((f): f is Checked => f !== null);
-  return { state, statePath: path, scanned: files.length, readable, unreadable, fresh: readable.filter((f) => state.files[f.name]?.hash !== f.hash) };
+  return { state, statePath: path, scanned: files.length, readable, unreadable, project, isHeld: false, fresh: readable.filter((f) => state.files[f.name]?.hash !== f.hash) };
 }
 
 export interface FolderCheck {
   files: number;
   /** Changed or new since they were last saved from this computer. */
   unsaved: string[];
+  /** How big each of those is. */
+  sizes: number[];
+  /** What isn't copied, and why. */
+  project: Project;
   unreadable: { path: string; reason: string }[];
   savedAt: string | null;
 }
 
 /** Whether everything in the folder has been saved, going by what this computer sent. Sends nothing. */
 export async function checkFolder(options: FolderOptions): Promise<FolderCheck> {
-  const { state, scanned, fresh, unreadable } = await compare(options);
-  return { files: scanned, unsaved: fresh.map((f) => f.path), unreadable, savedAt: state.savedAt ?? null };
+  const { state, scanned, fresh, unreadable, project } = await compare(options);
+  return { files: scanned, unsaved: fresh.map((f) => f.path), sizes: fresh.map((f) => f.size), project, unreadable, savedAt: state.savedAt ?? null };
 }
 
 export interface DepositProgress {
@@ -208,7 +223,8 @@ export const depositFolder = async (options: DepositFolderOptions) => alone(opti
 
 async function sendChanged(options: DepositFolderOptions) {
   const { token, baseUrl, progress = () => {}, batch = 20 } = options;
-  const { state, statePath, scanned, readable, unreadable, fresh } = await compare(options);
+  const { state, statePath, scanned, readable, unreadable, project, fresh, isHeld } = await compare(options);
+  if (isHeld) return { scanned, uploaded: 0, unchanged: 0, failed: 0, bytes: 0, stopped: null, project, isHeld };
   const dep = createDepositClient({ baseUrl, token, fetch: options.fetch });
   for (const u of unreadable) progress({ type: "failed", ...u });
   progress({ type: "checked", fresh: fresh.length, unchanged: readable.length - fresh.length });
@@ -273,7 +289,7 @@ async function sendChanged(options: DepositFolderOptions) {
   }
   // Files that weren't sent because they hadn't changed still get their new stamp, so the next run needn't read them.
   for (const f of readable) if (state.files[f.name]?.hash === f.hash) state.files[f.name] = { hash: f.hash, stamp: f.stamp };
-  if (failed === 0) state.savedAt = new Date().toISOString();
+  if (failed === 0 && !isUndecided(project)) state.savedAt = new Date().toISOString();
   await saveState();
-  return { scanned, uploaded, unchanged: readable.length - fresh.length, failed, bytes, stopped };
+  return { scanned, uploaded, unchanged: readable.length - fresh.length, failed, bytes, stopped, project, isHeld };
 }

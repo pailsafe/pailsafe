@@ -27,6 +27,9 @@ You can add to these backups, but not read, change or delete them.
 
 1. Check the folder: `npx -y pailsafe check <folder>`. Exit code 0 means everything is saved.
 2. If something isn't: `npx -y pailsafe save <folder>`. Go on only if it exits with 0.
+3. If it says something isn't copied until its owner decides, look at what it is and ask them. Then save again and say which:
+   `--rebuildable .next/` (a tool makes it again, so it may be deleted), `--leave-out .pgdata/` (they want no copy) or
+   `--copy uploads/`. It's remembered. With `check` instead of `save` you see how it would turn out first.
 
 Storage past the free allowance costs the user money. Before saving a folder for the first time, tell them how big it is and ask.
 

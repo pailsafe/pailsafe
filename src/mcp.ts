@@ -6,6 +6,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { startConnecting } from "./connect";
 import { check, protect, save, type Outcome } from "./copies";
+import type { Change } from "./rules";
 import { openFolder } from "./files";
 import { leaveNote, readNotes } from "./notes";
 
@@ -24,7 +25,7 @@ const KNOWN: Record<string, string> = { "claude-code": "Claude Code", "claude-ai
 
 const text = (t: string): CallToolResult => ({ content: [{ type: "text", text: t }] });
 const answer = (work: Promise<CallToolResult>) => work.catch((err: unknown): CallToolResult => ({ ...text(err instanceof Error ? err.message : String(err)), isError: true }));
-const outcome = (work: Promise<Outcome>) => answer(work.then((r) => ({ ...text(r.text), isError: !r.allSaved && r.text.includes("NOT saved") })));
+const outcome = (work: Promise<Outcome>) => answer(work.then((r) => ({ ...text(r.text), isError: !r.allSaved && /NOT saved|^Nothing has been saved/m.test(r.text) })));
 
 /** Some programs give a tool no more than a minute. */
 const CONNECT_WAIT_MS = Number(process.env.PAIL_CONNECT_WAIT_MS ?? 45_000);
@@ -49,6 +50,20 @@ export async function serve(version: string) {
   const folder = z.string().describe("The folder's full path on this computer");
   const looks = { readOnlyHint: true, openWorldHint: false };
   const adds = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
+  const whats = z.array(z.string());
+  const said = {
+    rebuildable: whats.optional().describe('What a tool makes again by itself, written as in a .gitignore: [".next/", "target/"], or ["/dist/"] for only the one at the top. Left out, and free to delete'),
+    leave_out: whats.optional().describe("What the person wants no copy of. Before a command deletes one of these, they're asked"),
+    copy: whats.optional().describe("What to copy all the same, whatever Git or an earlier rule says"),
+    forget: whats.optional().describe("Earlier rules to drop"),
+    everywhere: z.boolean().optional().describe("These rules are for every folder on this computer, not just this one"),
+  };
+  /** Said all at once, so there's no last one: what names one thing counts for more than what has a wildcard. */
+  const change = ({ rebuildable = [], leave_out = [], copy = [], forget, everywhere }: { rebuildable?: string[]; leave_out?: string[]; copy?: string[]; forget?: string[]; everywhere?: boolean }): Change => {
+    const say = [...rebuildable.map((what) => ({ what, said: "rebuildable" as const })), ...leave_out.map((what) => ({ what, said: "leave-out" as const })), ...copy.map((what) => ({ what, said: "copy" as const }))];
+    const isWild = ({ what }: { what: string }) => /[*?[]/.test(what);
+    return { say: [...say.filter(isWild), ...say.filter((s) => !isWild(s))], forget, everywhere };
+  };
 
   mcp.registerTool(
     "list_files",
@@ -116,18 +131,18 @@ export async function serve(version: string) {
   );
   mcp.registerTool(
     "check_copy",
-    { title: "Check a folder's copy", description: "Says whether every file in a folder on this computer is saved in the person's Pail, and lists those that aren't. Sends nothing. Worth doing before deleting, moving or rewriting many files.", inputSchema: { folder }, annotations: { title: "Check a folder's copy", ...looks } },
-    ({ folder }) => outcome(check(folder)),
+    { title: "Check a folder's copy", description: "Says whether every file in a folder on this computer is saved in the person's Pail, and lists those that aren't, how big they are, and what's left out and why. Sends and keeps nothing: give rules to see how they'd turn out. Do this before a folder's first copy, and before deleting, moving or rewriting many files.", inputSchema: { folder, ...said }, annotations: { title: "Check a folder's copy", ...looks } },
+    ({ folder, ...rules }) => outcome(check(folder, undefined, change(rules))),
   );
   mcp.registerTool(
     "save_copy",
-    { title: "Save a folder's copy", description: "Backs up a folder on this computer: encrypts and saves every new or changed file in it to the person's Pail, where nothing on this computer can delete it. It only ever adds; earlier versions stay. The person pays for what's stored, so use it for folders they've asked to keep safe.", inputSchema: { folder }, annotations: { title: "Save a folder's copy", ...adds, idempotentHint: true } },
-    ({ folder }) => outcome(save(folder)),
+    { title: "Save a folder's copy", description: "Backs up a folder on this computer: encrypts and saves every new or changed file in it to the person's Pail, where nothing on this computer can delete it. It only ever adds; earlier versions stay. The person pays for what's stored, so use it for folders they've asked to keep safe. Rules you give are kept for next time. Ask the person about anything you're not sure a tool can make again.", inputSchema: { folder, ...said }, annotations: { title: "Save a folder's copy", ...adds, idempotentHint: true } },
+    ({ folder, ...rules }) => outcome(save(folder, undefined, undefined, change(rules))),
   );
   mcp.registerTool(
     "protect_folder",
-    { title: "Keep a folder's copy current", description: "Saves a folder on this computer now, and marks it so the Pail plugin in Claude Code keeps saving what changes in it: when a session starts, and before a command that could delete or change its files. Only for a folder the person asked for by name: storage past the free allowance costs them money.", inputSchema: { folder }, annotations: { title: "Keep a folder's copy current", ...adds, idempotentHint: true } },
-    ({ folder }) => outcome(protect(folder)),
+    { title: "Keep a folder's copy current", description: "Saves a folder on this computer now, and marks it so the Pail plugin in Claude Code keeps saving what changes in it: when a session starts, and before a command that could delete or change its files. Only for a folder the person asked for by name: storage past the free allowance costs them money. Use check_copy first, and tell them how big it is and what would be left out. Rules you give are kept.", inputSchema: { folder, ...said }, annotations: { title: "Keep a folder's copy current", ...adds, idempotentHint: true } },
+    ({ folder, ...rules }) => outcome(protect(folder, undefined, undefined, change(rules))),
   );
   mcp.registerTool(
     "connect",

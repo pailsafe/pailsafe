@@ -9,7 +9,7 @@
 // model for anything. An AI can leave a better one in its own words (`leaveNote`).
 // The note is the owner's: what they change or delete in it stays that way.
 
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { createFolderClient, parseFolderKey, type FolderFile } from "./ai-folder";
 import { configDir, folderKey, Problem, server, stateDir } from "./config";
 import { concat, contentHashOf, utf8 } from "./crypto";
+import { git as askGit } from "./git";
 import { keep, kept, pause } from "./keep";
 import { alone, beingChanged } from "./save";
 import { PailApiError, safeName, safePath } from "./upload";
@@ -64,12 +65,11 @@ export async function turnNotes(on: boolean) {
 // ── Which project it is ───────────────────────────────────────────────────
 
 /** Only ever looks, and takes no lock that somebody's commit would have to wait for. Empty if Git isn't there or says no. One that's too slow is an error: the answer would be a different project. */
-const git = (folder: string, ...args: string[]) =>
-  new Promise<string>((done, failed) => {
-    execFile("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", folder, ...args], { timeout: 5_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, out) =>
-      err?.killed ? failed(new Error("Git took too long")) : done(err ? "" : out.trimEnd()),
-    );
-  });
+const git = async (folder: string, ...args: string[]) => {
+  const { out, trouble } = await askGit(folder, args);
+  if (trouble === "too slow") throw new Error("Git took too long");
+  return trouble ? "" : out.trimEnd();
+};
 const lines = (text: string) => text.split(/\r?\n/);
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 

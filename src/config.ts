@@ -14,6 +14,8 @@ const folderKeyPath = () => join(configDir(), "ai-folder-key");
 /** What it notes for itself as it goes: which files are saved, and where sessions got to. */
 export const stateDir = () => join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pail");
 export const protectedPath = () => join(configDir(), "protected.json");
+/** What its owner said about what to copy (rules.ts). */
+export const rulesPath = () => join(configDir(), "rules.json");
 
 export const server = () => (process.env.PAIL_SERVER ?? "https://pailsafe.com").replace(/\/$/, "");
 

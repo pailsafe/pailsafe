@@ -12,11 +12,12 @@ import { parseArgs } from "node:util";
 import { takeKeys, startConnecting } from "./connect";
 import { configDir, Problem, protectedFolders, server } from "./config";
 import { parseSetupCode } from "./connection";
-import { check, protect, save, unprotect } from "./copies";
+import { check, protect, rules, save, unprotect } from "./copies";
 import { openFolder } from "./files";
 import { hook } from "./hook";
 import { serve } from "./mcp";
 import { readNotes, turnNotes } from "./notes";
+import type { Change, Said } from "./rules";
 import { createDepositClient, PailApiError } from "./upload";
 
 /** Filled in by the build, from package.json. */
@@ -45,10 +46,20 @@ Copies of folders on this computer:
   pailsafe unprotect <folder> stop doing that; what's in Pail stays
   --name <name>               what the folder is called in Pail (by default this computer's name and the full path)
 
+What goes into a copy. Small things Git ignores do, such as .env files. Big ones wait until you've said what they are.
+With save and protect this is kept for next time, and with check you see how it would turn out:
+  --rebuildable <what>        a tool makes it again: left out, and free to delete, like .next/ or "*.log"
+  --leave-out <what>          no copy wanted; you're asked before an AI's command deletes it
+  --copy <what>               copy it all the same
+  --forget <what>             drop what was said about it
+  --everywhere                say it for every folder on this computer
+  pailsafe rules [folder]     list what was said
+
   pailsafe mcp                all of it as tools for Claude, Codex and other MCP clients
 
 Copies can only be added from here. To get those files back, sign in at https://pailsafe.com.
-Everything is encrypted here before it's sent. .git and node_modules folders and empty files are left out.
+Everything is encrypted here before it's sent. .git and node_modules folders, temporary files and empty ones are left out, and so are
+folders that tools mark as theirs to make again (CACHEDIR.TAG).
 Keys in PAIL_UPLOAD_TOKEN and PAIL_FOLDER_KEY are used in place of the saved ones.
 `;
 
@@ -92,14 +103,21 @@ async function open(path: string, to?: string) {
 }
 
 async function main() {
-  const { values, positionals } = parseArgs({
+  const many = { type: "string", multiple: true } as const;
+  const { values, positionals, tokens } = parseArgs({
     allowPositionals: true,
-    options: { name: { type: "string" }, to: { type: "string" }, as: { type: "string" }, replace: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
+    tokens: true,
+    options: { rebuildable: many, "leave-out": many, copy: many, forget: many, everywhere: { type: "boolean" }, name: { type: "string" }, to: { type: "string" }, as: { type: "string" }, replace: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
   });
   const [command, ...rest] = positionals;
   if (values.version) return console.log(VERSION);
   if (values.help || !command) return console.log(HELP);
   const [first] = rest;
+  // In the order they were typed, because the last one counts.
+  const typed = tokens.flatMap((t) => (t.kind === "option" && t.value !== undefined ? [{ what: t.value, said: t.name }] : []));
+  const change: Change = { say: typed.filter((t): t is { what: string; said: Said } => ["rebuildable", "leave-out", "copy"].includes(t.said)), forget: values.forget, everywhere: values.everywhere };
+  if ((change.say!.length || change.forget || change.everywhere) && !["save", "protect", "check"].includes(command)) throw new Problem("What to leave out or copy goes with save, protect or check. pailsafe --help shows how.");
+  if (change.everywhere && !change.say!.length && !change.forget) throw new Problem("--everywhere goes with --rebuildable, --leave-out, --copy or --forget");
   const only = (what: string) => {
     if (!first || rest.length > 1) throw new Problem(`${what} pailsafe --help shows how.`);
     return first;
@@ -123,6 +141,8 @@ async function main() {
       return open(only("Which file?"), values.to);
     case "put":
       return console.log(await folder.save({ file: only("Which file or folder?"), path: values.as, replace: values.replace }));
+    case "rules":
+      return console.log(await rules(first));
     case "unprotect":
       return console.log(await unprotect(only("Which folder?")));
     case "protect":
@@ -131,12 +151,12 @@ async function main() {
         return console.log(all.length ? all.map((p) => p.folder).join("\n") : "No folders are saved by themselves yet. Add one: pailsafe protect <folder>");
       }
   }
-  const work = { save, protect, check: (f: string, name?: string) => check(f, name) }[command];
+  const work = { save, protect, check: (f: string, name?: string) => check(f, name, change) }[command];
   if (!work) throw new Problem(`There's no "${command}". Try: pailsafe --help`);
   if (!first) throw new Problem(`Which folder? pailsafe ${command} ~/Photos`);
   if (rest.length > 1 && values.name) throw new Problem("--name is for one folder at a time");
   for (const f of rest) {
-    const r = await work(f, values.name, (line: string) => stderr.write(`${line}\n`));
+    const r = await work(f, values.name, (line: string) => stderr.write(`${line}\n`), change);
     (r.allSaved ? console.log : console.error)(r.text);
     if (!r.allSaved) process.exitCode = 1;
   }

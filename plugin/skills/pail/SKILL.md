@@ -31,6 +31,13 @@ Nothing can be deleted from here. If the user wants something gone, they do it a
 
 - `check_copy` says whether everything in a folder is saved. `save_copy` saves what isn't.
 - `protect_folder` keeps a folder's copy current from then on. Use it only for a folder they asked for.
+- Before a folder's first copy, use `check_copy`. It sends nothing, and says how big it is, what's left out and what
+  nobody has decided yet: big things Git ignores. For each of those, look at what it is and tell the user what you'd do:
+  - `rebuildable`: a tool makes it again, like `.next/` or `target/`. Only when you're sure, because it may be deleted without asking.
+  - `leave_out`: they want no copy. They're asked before a command deletes it. For a running database, suggest an export instead.
+  - `copy`: it could be the only one there is, like uploads or a data file. When in doubt, this one.
+  Give the same three to `check_copy` to see how it would turn out, then to `protect_folder` or `save_copy`, which remember it.
+- Tell the user what was left out. If a tool says something is NOT copied, don't call the folder safe.
 - Before you delete, move or rewrite many of the user's files, check the copy, save it if it's behind, and go on only
   if everything is saved.
 - You can't get these files back for them, by design. They do it at https://pailsafe.com, under Files: open the

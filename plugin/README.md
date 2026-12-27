@@ -47,6 +47,9 @@ own computer.
 - `connect` listens on 127.0.0.1 for up to 15 minutes, so the page in your browser can hand over the keys. They're
   encrypted for this program alone.
 
+It also asks before a command deletes something there's no copy of: what you left out, what's big and you haven't decided
+about yet, and `.git`, which holds commits you may not have pushed. What a tool can make again can go without asking.
+
 The hook goes by what a command says, so a script that deletes files without its command showing it can get past.
 What's already saved is safe either way.
 
@@ -59,7 +62,7 @@ Only to pailsafe.com and the storage addresses it hands out (Amazon S3 and Cloud
 - once you've connected: the notes on your sessions, as files in your AI folder, encrypted the same way
 - a code that's the same for each version of a file, so old versions can be cleared. It says nothing about the name.
 
-There's no telemetry. On your computer, it keeps its keys and the list of folders you protect in `~/.config/pail`, and
+There's no telemetry. On your computer, it keeps its keys, the list of folders you protect and what you said to leave out in `~/.config/pail`, and
 the notes and what it has already sent in `~/.local/state/pail`. The key to the AI folder opens that folder and nothing else in your Pail.
 The key for copies only adds. You can stop either one at https://pailsafe.com, under Backups & agents.
 

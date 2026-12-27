@@ -1,6 +1,6 @@
 {
   "name": "pailsafe",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "mcpName": "io.github.pailsafe/pailsafe",
   "description": "Your AIs carry on where the last one stopped, in one private folder they share. Encrypted.",
