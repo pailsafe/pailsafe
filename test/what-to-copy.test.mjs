@@ -104,6 +104,10 @@ test("a link or a short name that leads there doesn't get past that", async () =
     assert.match(await asked(`Remove-Item -Recurse -Force "${short}\\.data"`, elsewhere, "PowerShell"), lost);
     assert.match(await asked(`Remove-Item -Recurse -Force -LiteralPath '\\\\?\\${join(work, "decided")}\\.data'`, elsewhere, "PowerShell"), lost);
   }
+  // Going through a link that's above it isn't going there: on a Mac, everything in /var does.
+  await writeFile(join(work, "decided", "src", "app.ts"), "changed");
+  assert.equal(await beforehand("rm -rf above-it/elsewhere/own", elsewhere), null);
+  assert.match((await beforehand("rm -rf above-it/decided/small", elsewhere)).hookSpecificOutput.additionalContext, /Saved 1 file/);
   // Only the links: what they lead to is still needed.
   for (const name of ["to-it", "to-data", "above-it"]) await rm(join(elsewhere, name));
 });

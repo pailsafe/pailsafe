@@ -14397,7 +14397,7 @@ var serverOf = (path) => isWindows3 ? /^[\\/]{2}([^\\/?.][^\\/]*)/.exec(path)?.[
 async function aliases(command, cwds, folders = []) {
   const servers = new Set([...cwds, ...folders].map(serverOf));
   const quoted = [...command.matchAll(/"([^"\n]+)"|'([^'\n]+)'/g)].map((m2) => m2[1] ?? m2[2]);
-  const words2 = [...quoted, ...command.split(/[\s"'`;|&()=<>,]+/)].map((w2) => w2.replace(/^(\$PWD|\$\{PWD\}|\$pwd|%cd%)(?=[\\/])/i, ".").replace(/[*?[{$%][^]*$/, ""));
+  const words2 = [...quoted, ...command.split(/[\s"'`;|&()=<>,]+/)].map((w2) => w2.replace(/^(\$PWD|\$\{PWD\}|\$pwd|%cd%)(?=[\\/])/i, ".").replace(/[^\\/]*[*?[{$%][^]*$/, ""));
   const paths = /* @__PURE__ */ new Set();
   for (const w2 of words2) {
     if (!w2 || w2.length > 4e3 || w2.startsWith("-") || paths.size >= MOST_PATHS) continue;
@@ -14411,8 +14411,9 @@ async function aliases(command, cwds, folders = []) {
       let real2 = await realpath6(said).catch(() => null);
       if (real2 !== null) {
         if (isSame(real2, said)) return [];
+        const whole = join10(real2, relative5(said, path));
         while (isSame(basename6(said), basename6(real2)) && dirname6(said) !== said && dirname6(real2) !== real2) [said, real2] = [dirname6(said), dirname6(real2)];
-        return [{ said, real: real2 }];
+        return [{ said, real: real2, whole }];
       }
       if (dirname6(said) === said) return [];
     }
@@ -14420,7 +14421,7 @@ async function aliases(command, cwds, folders = []) {
   const near = [...paths].filter((path) => servers.has(serverOf(path)) || serverOf(path) === void 0);
   const found = await Promise.all(near.map((path) => Promise.race([find(path), late2])));
   return [...new Map(found.flat().map((a2) => [`${a2.said}
-${a2.real}`, a2])).values()];
+${a2.whole}`, a2])).values()];
 }
 async function saveAndTell(folder2, name) {
   process.stdout.on("error", () => {
@@ -14486,7 +14487,7 @@ async function beforeTool(input2, folders) {
   const at2 = [];
   for (const f2 of folders) {
     const folder2 = await both2(f2.folder);
-    if (!folder2.some((to) => path ? inside(resolve8(cwd, path), to) : cwds.some((from) => reaches(command, from, to)) || links.some((l2) => inside(l2.real, to) || inside(to, l2.real)))) continue;
+    if (!folder2.some((to) => path ? inside(resolve8(cwd, path), to) : cwds.some((from) => reaches(command, from, to)) || links.some((l2) => inside(l2.whole, to) || inside(to, l2.whole)))) continue;
     if (!await isThere(f2.folder)) continue;
     if (level === "some") {
       if (await recentlySeenTo(f2.folder)) continue;

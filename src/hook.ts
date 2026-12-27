@@ -97,8 +97,11 @@ const both = async (path: string) => [...new Set([path, await realpath(path).cat
 
 /** A path in a command that's really somewhere else. */
 interface Alias {
+  /** Where they part: the link, and what it leads to. */
   said: string;
   real: string;
+  /** What the whole path comes to. */
+  whole: string;
 }
 const isWindows = process.platform === "win32";
 const isSame = (a: string, b: string) => (isWindows ? a.toLowerCase() === b.toLowerCase() : a === b);
@@ -115,8 +118,8 @@ const serverOf = (path: string) => (isWindows ? /^[\\/]{2}([^\\/?.][^\\/]*)/.exe
 export async function aliases(command: string, cwds: string[], folders: string[] = []): Promise<Alias[]> {
   const servers = new Set([...cwds, ...folders].map(serverOf));
   const quoted = [...command.matchAll(/"([^"\n]+)"|'([^'\n]+)'/g)].map((m) => m[1] ?? m[2]!);
-  // With what's in front of a wildcard or something that's filled in, which can be a link too.
-  const words = [...quoted, ...command.split(/[\s"'`;|&()=<>,]+/)].map((w) => w.replace(/^(\$PWD|\$\{PWD\}|\$pwd|%cd%)(?=[\\/])/i, ".").replace(/[*?[{$%][^]*$/, ""));
+  // Up to a wildcard or something that's filled in, it's the folder that's in.
+  const words = [...quoted, ...command.split(/[\s"'`;|&()=<>,]+/)].map((w) => w.replace(/^(\$PWD|\$\{PWD\}|\$pwd|%cd%)(?=[\\/])/i, ".").replace(/[^\\/]*[*?[{$%][^]*$/, ""));
   const paths = new Set<string>();
   for (const w of words) {
     if (!w || w.length > 4_000 || w.startsWith("-") || paths.size >= MOST_PATHS) continue;
@@ -131,16 +134,17 @@ export async function aliases(command: string, cwds: string[], folders: string[]
         let real = await realpath(said).catch(() => null);
         if (real !== null) {
           if (isSame(real, said)) return [];
+          const whole = join(real, relative(said, path));
           // What's the same at the end isn't where they part.
           while (isSame(basename(said), basename(real)) && dirname(said) !== said && dirname(real) !== real) [said, real] = [dirname(said), dirname(real)];
-          return [{ said, real }];
+          return [{ said, real, whole }];
         }
         if (dirname(said) === said) return [];
       }
   };
   const near = [...paths].filter((path) => servers.has(serverOf(path)) || serverOf(path) === undefined);
   const found = await Promise.all(near.map((path) => Promise.race([find(path), late])));
-  return [...new Map(found.flat().map((a) => [`${a.said}\n${a.real}`, a])).values()];
+  return [...new Map(found.flat().map((a) => [`${a.said}\n${a.whole}`, a])).values()];
 }
 
 /** The other end of `saveApart`: saves one folder, and says how it's going for as long as anyone listens. */
@@ -216,7 +220,7 @@ async function beforeTool(input: HookInput, folders: ProtectedFolder[]) {
   const at: ProtectedFolder[] = [];
   for (const f of folders) {
     const folder = await both(f.folder);
-    if (!folder.some((to) => (path ? inside(resolve(cwd, path), to) : cwds.some((from) => reaches(command, from, to)) || links.some((l) => inside(l.real, to) || inside(to, l.real))))) continue;
+    if (!folder.some((to) => (path ? inside(resolve(cwd, path), to) : cwds.some((from) => reaches(command, from, to)) || links.some((l) => inside(l.whole, to) || inside(to, l.whole))))) continue;
     // Gone, or on a drive that isn't plugged in: there's nothing to save, and the start of a session is when that's said.
     if (!(await isThere(f.folder))) continue;
     if (level === "some") {
