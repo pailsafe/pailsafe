@@ -25,12 +25,32 @@ export interface GitSaid {
   trouble: "none" | "no Git" | "too slow" | "not trusted" | "failed" | null;
 }
 
-/** Runs Git in a folder. What a repository's own settings could make it start is turned off. */
+/**
+ * What a repository's own settings could make Git start is turned off: a program that's
+ * told what has changed, one that checks signatures, its hooks, and whatever fetches what
+ * isn't there yet. Those settings aren't cloned, but they can be in a folder somebody sent.
+ */
+const OFF = ["core.fsmonitor=false", "core.hooksPath=/dev/null", "log.showSignature=false", "protocol.allow=never", ...["ext", "file", "git", "http", "https", "ssh"].map((p) => `protocol.${p}.allow=never`)].flatMap((s) => ["-c", s]);
+const QUIET = { LC_ALL: "C", GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
+
+/** For what compares files with what's committed: programs the repository's own settings have the files go through. */
+export async function withoutFilters(folder: string): Promise<string[] | null> {
+  const said = await git(folder, ["config", "--includes", "--show-scope", "--name-only", "-z", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"]);
+  // 1 is that there are none.
+  if (said.code !== 0 && said.code !== 1) return null;
+  const all = said.out.split("\0");
+  const own = all.flatMap((scope, i) => (i % 2 === 0 && /^(local|worktree)$/.test(scope) ? [all[i + 1]!] : []));
+  // Git takes everything up to the first = for the name.
+  if (own.some((name) => name.includes("="))) return null;
+  return own.flatMap((name) => ["-c", `${name}=${/\.required$/i.test(name) ? "false" : ""}`]);
+}
+
+/** Runs Git in a folder. */
 export async function git(folder: string, args: string[], { timeout = 5_000, maxBuffer = 4 * 1024 * 1024, input }: { timeout?: number; maxBuffer?: number; input?: string } = {}): Promise<GitSaid> {
   const at = await findGit();
   if (!at) return { out: "", code: null, trouble: "no Git" };
   return new Promise((done) => {
-    const child = execFile(at, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", folder, ...args], { timeout, maxBuffer, windowsHide: true, env: { ...process.env, LC_ALL: "C" } }, (err, out, said) => {
+    const child = execFile(at, ["--no-optional-locks", ...OFF, "-c", "core.quotepath=false", "-C", folder, ...args], { timeout, maxBuffer, windowsHide: true, env: { ...process.env, ...QUIET } }, (err, out, said) => {
       if (!err) return done({ out, code: 0, trouble: null });
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return done({ out: "", code: null, trouble: "no Git" });
       if (err.killed) return done({ out, code: null, trouble: "too slow" });

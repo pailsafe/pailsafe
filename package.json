@@ -1,12 +1,15 @@
 {
   "name": "pailsafe",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "mcpName": "io.github.pailsafe/pailsafe",
-  "description": "Your AIs carry on where the last one stopped, in one private folder they share. Encrypted.",
+  "description": "Undo, session notes, a shared folder and undeletable backups for Claude Code, Codex and other AIs",
   "keywords": [
     "ai-agent",
+    "ai-agents",
     "agent-storage",
+    "agent-memory",
+    "file-storage",
     "shared-files",
     "handoff",
     "memory",
@@ -14,11 +17,17 @@
     "backup",
     "mcp",
     "mcp-server",
+    "claude",
     "claude-code",
+    "claude-code-plugin",
     "codex",
+    "codex-plugin",
+    "rewind",
+    "sync",
     "append-only",
     "write-only",
     "immutable-backup",
+    "encrypted",
     "end-to-end-encryption",
     "undo",
     "safety",
@@ -40,7 +49,10 @@
     "./copies": "./src/copies.ts",
     "./crypto": "./src/crypto.ts",
     "./folder": "./src/folder.ts",
+    "./look": "./src/look.ts",
+    "./merge": "./src/merge.ts",
     "./save": "./src/save.ts",
+    "./search": "./src/search.ts",
     "./upload": "./src/upload.ts"
   },
   "scripts": {
@@ -58,7 +70,9 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "diff": "10.0.1",
     "libsodium-wrappers-sumo": "0.8.4",
+    "node-diff3": "4.0.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

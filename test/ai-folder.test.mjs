@@ -84,7 +84,7 @@ test("nobody saves over work they haven't seen", async () => {
   assert.ok((await claude.use("save_file", { path: "plans/launch.md", text: "# Old again" })).failed);
 });
 
-test("two AIs saving the same file at the same moment both keep their work, and are told", async () => {
+test("of two AIs saving the same file at the same moment, the later one is told, and nothing of the other is lost", async () => {
   let other;
   pail.onUpload = async () => {
     pail.onUpload = null;
@@ -92,9 +92,11 @@ test("two AIs saving the same file at the same moment both keep their work, and 
   };
   const mine = await claude.use("save_file", { path: "race.md", text: "from Claude" });
   assert.equal(other.failed, false);
-  assert.match(mine.text, /Codex saved the same file at the same moment. Both are kept, as versions: open \w+/);
-  const theirs = mine.text.match(/open (\w+) to see/)[1];
-  assert.match((await claude.use("open_file", { path: "race.md", version: theirs })).text, /from Codex/);
+  assert.ok(mine.failed);
+  assert.match(mine.text, /Somebody saved race\.md at this very moment, so yours isn't saved\. Open it to see theirs/);
+  assert.match((await claude.use("open_file", { path: "race.md" })).text, /from Codex/);
+  assert.equal((await claude.use("save_file", { path: "race.md", text: "from Codex and Claude" })).failed, false);
+  assert.match((await codex.use("open_file", { path: "race.md" })).text, /from Codex and Claude/);
 });
 
 test("files of any kind go in and come out whole, and never over one on the computer", async () => {

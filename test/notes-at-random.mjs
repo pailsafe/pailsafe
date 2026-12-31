@@ -2,6 +2,7 @@
 // computers and an owner who write, change and delete at random moments, over a
 // connection that drops. Nothing may get lost, and nothing deleted may come back.
 //   node build.mjs && node test/notes-at-random.mjs 1 2 3 4
+// Without numbers it does nothing.
 // Each number is a run of its own, about 30 seconds, all at the same time. What
 // went on in one that fails is written to a file. With KEEP_LINE=1 nobody takes out
 // the line that's there for Pail. If they do while a computer saves, which version
@@ -20,10 +21,10 @@ async function round(name) {
   const computer = async (n) => {
     const home = join(work, n);
     await mkdir(join(home, "p"), { recursive: true });
-    return { n, cwd: join(home, "p"), options: { env: { ...env, HOME: home, USERPROFILE: home, PAIL_CONFIG_DIR: join(home, "c"), XDG_STATE_HOME: join(home, "s"), PAIL_NOTES_QUIET_MS: "300", PAIL_NOTES_APART_MS: "0" } } };
+    return { n, cwd: join(home, "p"), options: { env: { ...env, HOME: home, USERPROFILE: home, PAIL_CONFIG_DIR: join(home, "c"), XDG_STATE_HOME: join(home, "s"), PAIL_NOTES_QUIET_MS: "300", PAIL_NOTES_APART_MS: "0", PAIL_UNDO: "off" } } };
   };
   const computers = [await computer("a"), await computer("b")];
-  const hook = (c, event, id, more) => run(["hook", "notes"], JSON.stringify({ hook_event_name: event, session_id: id, cwd: c.cwd, ...more }), c.options);
+  const hook = (c, event, id, more) => run(["hook", "session"], JSON.stringify({ hook_event_name: event, session_id: id, cwd: c.cwd, ...more }), c.options);
   for (const c of computers) {
     await run(["setup"], keys.folderKey, c.options);
     await hook(c, "SessionStart", "x", { source: "startup" });
@@ -35,7 +36,13 @@ async function round(name) {
     pail.refuse = { status: 503, error: "down", message: "Down for a moment" };
     setTimeout(() => (pail.refuse = null), 300);
   };
-  pail.onUpload = () => pause(randomInt(700));
+  /** The version the owner has in front of them. */
+  let inFront;
+  pail.onUpload = async (items) => {
+    // Only the owner's save says --replace. The page where they write it saves on top of what they saw, and nothing else.
+    if (items[0].base === undefined) items[0].base = inFront;
+    await pause(randomInt(700));
+  };
   pail.onSaved = drop;
 
   const [sessions, removed, log] = [new Map(), new Set(), []];
@@ -55,8 +62,9 @@ async function round(name) {
   }
   async function owner() {
     while (!isOver) {
-      await pause(500 + randomInt(1_500));
+      await pause(200 + randomInt(800));
       const text = newest();
+      inFront = [...pail.uploads].filter(([, u]) => u.folder && u.done).at(-1)?.[0];
       const parts = (text.match(/^## [^]*?(?=^## |<!--)/gm) ?? []).filter((p) => /[QT]\w+n\d\./.test(p));
       if (parts.length === 0) continue;
       const part = parts[randomInt(parts.length)];
@@ -68,7 +76,7 @@ async function round(name) {
       await run(["put", file, "--as", "notes/p.md", "--replace"], undefined, computers[1].options);
       const its = versions().findLast((v) => v.text === changed);
       if (!its) continue;
-      [its.u.byAgent, its.u.item.series] = [false, null];
+      its.u.byAgent = false;
       for (const said of part.match(/[QT]\w+n\d\./g)) removed.add(said);
       note(`the owner took out ${part.match(/[QT]\w+n\d\./g).join(" ")}${changed.includes("<!--") ? "" : " and the line"}`);
     }

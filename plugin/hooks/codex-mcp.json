@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "pail": {
+      "command": "node",
+      "args": ["./pailsafe.mjs", "mcp"],
+      "cwd": "."
+    }
+  }
+}

@@ -24,6 +24,8 @@ export interface ConnectRequest {
   computer: string;
   by: string;
   needs: Need[];
+  /** Whether it can keep a folder's key for only the AI that asks. Programs from before can't. */
+  apart?: boolean;
 }
 
 const b64Json = (value: unknown) => toB64(utf8(JSON.stringify(value)));
@@ -39,7 +41,7 @@ export function parseConnectRequest(text: string): ConnectRequest | null {
     const port = Number(r.port);
     if (!Number.isInteger(port) || port < 1024 || port > 65535 || publicKey.length !== 32 || needs.length === 0) return null;
     if (!/^[A-Za-z0-9_-]{20,100}$/.test(String(r.state))) return null;
-    return { port, publicKey, state: String(r.state), computer: safeName(r.computer).slice(0, 60), by: safeName(r.by).slice(0, 40), needs };
+    return { port, publicKey, state: String(r.state), computer: safeName(r.computer).slice(0, 60), by: safeName(r.by).slice(0, 40), needs, apart: r.apart === true };
   } catch {
     return null;
   }
@@ -48,6 +50,8 @@ export function parseConnectRequest(text: string): ConnectRequest | null {
 export interface Keys {
   uploadToken?: string;
   folderKey?: string;
+  /** The folder is for the AI that asked, and not for the others on that computer. */
+  onlyAsker?: boolean;
 }
 
 /** The address that hands the keys to the program, or tells it the owner said no. Only ever on this computer. */
@@ -72,9 +76,9 @@ export function parseSetupCode(text: string): Keys {
   return checkKeys(keys);
 }
 
-function checkKeys({ uploadToken, folderKey }: Keys): Keys {
+function checkKeys({ uploadToken, folderKey, onlyAsker }: Keys): Keys {
   if (uploadToken !== undefined) parseUploadToken(uploadToken);
   if (folderKey !== undefined) parseFolderKey(folderKey);
   if (uploadToken === undefined && folderKey === undefined) throw new Error("There were no keys in that");
-  return { ...(uploadToken === undefined ? {} : { uploadToken }), ...(folderKey === undefined ? {} : { folderKey }) };
+  return { ...(uploadToken === undefined ? {} : { uploadToken }), ...(folderKey === undefined ? {} : { folderKey }), ...(folderKey !== undefined && onlyAsker === true ? { onlyAsker } : {}) };
 }

@@ -1,6 +1,6 @@
 // Small files this program keeps for itself, which several copies of it may use at the same moment.
 
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -26,12 +26,35 @@ export async function patiently<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Replaces the file in one go, so nobody ever reads half of it. Only its owner can read it. */
-export async function keep(path: string, text: string) {
+/** Changes whenever somebody writes to a file, whatever its dates are set to afterwards. */
+export const stampOf = (info: { size: number; mtimeMs: number; ctimeMs: number }) => `${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+export const isAbsent = (err: unknown) => ["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
+/** What's there: "nothing", or a stamp for a file, or "other" for anything else, or what can't be looked at. */
+export async function lookAt(path: string) {
+  try {
+    const info = await lstat(path);
+    return info.isFile() ? stampOf(info) : "other";
+  } catch (err) {
+    return isAbsent(err) ? "nothing" : "other";
+  }
+}
+/**
+ * Replaces or takes away a file, as long as it's still what it was when somebody looked.
+ * A program that has it open can keep this waiting for seconds, and save it in that
+ * time, so it's looked at again before every try.
+ */
+export const whileStill = <T>(path: string, was: string, work: () => Promise<T>, changed: () => Error): Promise<T> =>
+  patiently(async () => {
+    if ((await lookAt(path)) !== was) throw changed();
+    return work();
+  });
+
+/** Replaces the file in one go, so nobody ever reads half of it. Only its owner can read it. With `flush` it's also there after the power goes. */
+export async function keep(path: string, text: string, flush = false) {
   const fresh = `${path}.${process.pid}.tmp`;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   try {
-    await writeFile(fresh, text, { mode: 0o600 });
+    await writeFile(fresh, text, { mode: 0o600, flush });
     await chmod(fresh, 0o600);
     await patiently(() => rename(fresh, path));
   } catch (err) {

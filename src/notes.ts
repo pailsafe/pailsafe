@@ -16,9 +16,9 @@ import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFolderClient, parseFolderKey, type FolderFile } from "./ai-folder";
-import { configDir, folderKey, Problem, server, stateDir } from "./config";
+import { configDir, folderKey, isScripted, Problem, server, stateDir } from "./config";
 import { concat, contentHashOf, utf8 } from "./crypto";
-import { git as askGit } from "./git";
+import { git as askGit, withoutFilters } from "./git";
 import { keep, kept, pause } from "./keep";
 import { alone, beingChanged } from "./save";
 import { PailApiError, safeName, safePath } from "./upload";
@@ -47,7 +47,7 @@ const exists = async (path: string) => (await stat(path).catch(() => null)) !== 
 /** On unless their owner turned them off (the plugin's guard.mjs looks for that file too). An AI that's run by a script gets no notes and leaves none, unless the script asks with PAIL_NOTES=on. */
 async function notesAreOn() {
   if (await exists(offPath())) return false;
-  return process.env.PAIL_NOTES ? process.env.PAIL_NOTES === "on" : !process.env.CLAUDE_CODE_ENTRYPOINT?.startsWith("sdk");
+  return process.env.PAIL_NOTES ? process.env.PAIL_NOTES === "on" : !isScripted();
 }
 
 export async function turnNotes(on: boolean) {
@@ -125,7 +125,9 @@ export async function projectOf(path: string): Promise<Project> {
 
 /** What has changed in its Git repository, and the last few commits. */
 async function gitState(folder: string) {
-  const [status, log] = await Promise.all([git(folder, "status", "--porcelain", "--branch"), git(folder, "log", "-3", "--format=%h %s")]).catch(() => ["", ""] as const);
+  const filters = await withoutFilters(folder);
+  if (!filters) return undefined;
+  const [status, log] = await Promise.all([git(folder, ...filters, "status", "--porcelain", "--branch", "--ignore-submodules=dirty"), git(folder, "log", "-3", "--format=%h %s")]).catch(() => ["", ""] as const);
   if (!status) return undefined;
   const [head = "", ...changed] = lines(status);
   const files = changed.map((l) => l.slice(3));
@@ -222,7 +224,7 @@ interface Journal {
   sessions: Session[];
   sentAt?: string;
   /** Why the last try to put it in Pail failed, if Pail said no. */
-  problem?: { status?: number; message: string };
+  problem?: { status?: number; message: string; to?: string };
 }
 
 const journalPath = (project: string) => join(notesDir(), `of-${sha256(project).slice(0, 16)}.json`);
@@ -251,7 +253,7 @@ const latest = <T extends { id: string }>(all: readonly T[], at: (one: T) => num
     .slice(0, most);
 
 const saysSomething = (s: Session) => Boolean(s.note ?? s.said ?? s.changed);
-const unsent = (j: Journal, to: string) => j.sessions.filter((s) => saysSomething(s) && (s.sent?.at !== s.at || s.sent.to !== to || !s.sent.isChecked));
+const waiting = (j: Journal, { to, holds }: Place) => j.sessions.filter((s) => holds(s) && saysSomething(s) && (s.sent?.at !== s.at || s.sent.to !== to || !s.sent.isChecked));
 
 // ── The note ──────────────────────────────────────────────────────────────
 //
@@ -362,8 +364,8 @@ function together(a: Note, b: Note, isByHand = false): Note {
   return { copies: [...latest(there, (c) => c.at, MOST_SESSIONS), ...latest(gone, (c) => c.at, MOST_GONE)], own: newer(a.own, b.own, isByHand) };
 }
 
-/** The note as it is in Pail. `versions`: those there are, by id. */
-type InPail = Note & { text: string; to: string; versions: string[] };
+/** The note as it is in Pail. `versions`: those there are, by id. `last`: what the next one goes on top of. */
+type InPail = Note & { text: string; to: string; versions: string[]; last: string | null };
 
 /**
  * This computer's sessions, given the note as it is in Pail. One that was changed
@@ -394,13 +396,30 @@ function asInPail(sessions: readonly Session[], note: InPail): Session[] {
 const withMine = (note: Note, sessions: readonly Session[]) => together(note, { copies: sessions.filter(saysSomething).map(copyOf), own: note.own });
 
 const notePath = (project: string) => safePath(`notes/${project}.md`)!;
-/** The AI folder this computer is connected to, if it is. */
-const connectedTo = () => folderKey().then((key) => parseFolderKey(key).libraryId, () => null);
+/** An AI folder, and which sessions belong in it: those of the AIs that use it. Without a key, those of the AIs that aren't connected. */
+interface Place {
+  key: string;
+  to: string | null;
+  holds: (s: Session) => boolean;
+}
+/** Most often there's one folder for the whole computer. An AI can have its own, and then its sessions go there and nowhere else. */
+async function places(sessions: readonly Session[], ...others: string[]): Promise<{ of: (ai: string) => Place; all: Place[] }> {
+  const found = new Map<string, Place>();
+  for (const ai of new Set([...sessions.map((s) => s.ai), ...others])) {
+    const key = await folderKey(ai).catch(() => "");
+    const to = key ? parseFolderKey(key).libraryId : null;
+    found.set(ai, { key, to, holds: (s) => found.get(s.ai)?.to === to });
+  }
+  const all = [...found.values()];
+  return { of: (ai) => found.get(ai)!, all: all.filter((p, i) => p.to && all.findIndex((x) => x.to === p.to) === i) };
+}
+/** Those that have something Pail doesn't have yet. */
+const waitingIn = async (j: Journal) => (await places(j.sessions)).all.map((place) => ({ place, sessions: waiting(j, place) })).filter((w) => w.sessions.length > 0);
 
 /** The project's note in the AI folder. All of it together takes no longer than this. */
-async function inPail(project: string, ms: number) {
+async function inPail(project: string, key: string, ms: number) {
   const signal = AbortSignal.timeout(ms);
-  const client = createFolderClient({ baseUrl: server(), folderKey: await folderKey(), fetch: (input, init) => fetch(input, { ...init, signal }) });
+  const client = createFolderClient({ baseUrl: server(), folderKey: key, fetch: (input, init) => fetch(input, { ...init, signal }) });
   const path = notePath(project);
   const open = async (file: FolderFile) => {
     const parts: Uint8Array[] = [];
@@ -414,7 +433,9 @@ async function inPail(project: string, ms: number) {
      * have read the note before those were there. A send never takes longer than SEND_MS.
      */
     async read(): Promise<InPail> {
-      const versions = await client.list(path);
+      const all = await client.list(path);
+      // Somebody took it away. What it said then is over.
+      const versions = all.some((v) => v.removed) ? all.slice(0, all.findIndex((v) => v.removed)) : all;
       const [last] = versions;
       if (last?.archived) throw new Problem(`The note on ${project} was moved to deep archive, so nothing can be added to it. Delete that one in Pail, and a new one starts.`);
       const texts = new Map<FolderFile, Promise<string>>();
@@ -433,28 +454,35 @@ async function inPail(project: string, ms: number) {
       };
       const recent = versions.filter((v) => !v.archived && last!.savedAt.getTime() - v.savedAt.getTime() <= SEND_MS).slice(0, 10);
       const notes = await Promise.all(recent.map(async (v) => readBack(await text(v), await marksOf(v))));
-      return { ...notes.reduceRight<Note>((all, n) => together(all, n, n.isByHand), empty()), text: last ? await text(last) : "", to: client.libraryId, versions: versions.map((v) => v.id) };
+      return { ...notes.reduceRight<Note>((all, n) => together(all, n, n.isByHand), empty()), text: last ? await text(last) : "", to: client.libraryId, versions: versions.map((v) => v.id), last: all[0]?.id ?? null };
     },
-    async save(by: string, text: string) {
+    /** Only on top of the version that was read. If somebody saved another since, what they changed isn't in this one. */
+    async save(by: string, text: string, base: string | null) {
       const bytes = utf8(text);
-      return client.save({ path, by, bytes: bytes.length, contentHash: await contentHashOf(bytes), modifiedAt: new Date(), open: () => new Blob([bytes as BlobPart]).stream() as ReadableStream<Uint8Array> });
+      return client.save({ path, by, bytes: bytes.length, contentHash: await contentHashOf(bytes), modifiedAt: new Date(), open: () => new Blob([bytes as BlobPart]).stream() as ReadableStream<Uint8Array> }, { base });
     },
   };
 }
+const isBehind = (err: unknown) => err instanceof PailApiError && err.code === "newer_version";
 
 /** Puts what this computer knows in the project's note, next to what's there from the others. */
-async function send(project: string) {
-  const pail = await inPail(project, SEND_MS);
+async function send(project: string, { key, holds }: Place) {
+  const pail = await inPail(project, key, SEND_MS);
   // Somebody else can save the note in between, so it's looked at again until everything is in the last version.
-  for (let tries = 0; ; tries++) {
+  for (let [tries, late] = [0, 0]; ; tries++) {
     const note = await pail.read();
-    await change(project, (j) => (j.sessions = asInPail(j.sessions, note)));
-    const sessions = (await read(project)).sessions.filter(saysSomething);
+    await change(project, (j) => (j.sessions = j.sessions.flatMap((s) => (holds(s) ? asInPail([s], note) : [s]))));
+    const sessions = (await read(project)).sessions.filter((s) => holds(s) && saysSomething(s));
     if (sessions.length === 0) return;
     const text = write(project, withMine(note, sessions));
     const isThere = text === note.text;
     if (!isThere && (await exists(offPath()))) return;
-    const version = isThere ? note.versions[0]! : await pail.save(sessions[0]!.ai, text);
+    const version = isThere ? note.versions[0]! : await pail.save(sessions[0]!.ai, text, note.last).catch((err: unknown) => (isBehind(err) && ++late < 10 ? null : Promise.reject(err)));
+    if (!version) {
+      tries--;
+      await pause(Math.random() * 200 * late);
+      continue;
+    }
     const isChecked = isThere || tries === 5;
     // Written down before it's looked at again: if it's gone by then, somebody deleted it.
     await change(project, (j) => {
@@ -464,7 +492,7 @@ async function send(project: string) {
       }
       if (!isChecked) return;
       j.sentAt = new Date().toISOString();
-      delete j.problem;
+      if ((j.problem?.to ?? note.to) === note.to) delete j.problem;
     });
     if (isChecked) return;
   }
@@ -473,24 +501,28 @@ async function send(project: string) {
 /** Runs as a program of its own: waits for a quiet moment, and then sends. One at a time for each project. */
 export async function sendWhenQuiet(project: string) {
   const left = async () => {
-    const [to, journal] = [await connectedTo(), await read(project)];
-    return to && (await notesAreOn()) ? { journal, waiting: unsent(journal, to) } : { journal, waiting: [] };
+    const journal = await read(project);
+    return { journal, waiting: (await notesAreOn()) ? await waitingIn(journal) : [] };
   };
   while ((await left()).waiting.length > 0 && !(await beingChanged(sendingPath(project)))) {
     await alone(sendingPath(project), async () => {
       for (;;) {
         const { journal, waiting } = await left();
         if (waiting.length === 0) return;
-        const last = Math.max(...waiting.map((s) => Date.parse(s.at)));
-        const due = waiting.every((s) => s.ended) ? 0 : Math.max(last + QUIET_MS, journal.sentAt ? Date.parse(journal.sentAt) + APART_MS : 0);
+        const sessions = waiting.flatMap((w) => w.sessions);
+        const last = Math.max(...sessions.map((s) => Date.parse(s.at)));
+        const due = sessions.every((s) => s.ended) ? 0 : Math.max(last + QUIET_MS, journal.sentAt ? Date.parse(journal.sentAt) + APART_MS : 0);
         if (Date.now() < due) await pause(Math.min(due - Date.now(), 3_000));
         else {
-          await send(project).catch(async (err: unknown) => {
-            // The next session here says so. When Pail just can't be reached, there's nothing to do but to try again then.
-            const message = refusal(err);
-            if (message) await change(project, (j) => (j.problem = { message, ...(err instanceof PailApiError && { status: err.status }) }));
-            throw err;
-          });
+          const failed: unknown[] = [];
+          for (const { place } of waiting)
+            await send(project, place).catch(async (err: unknown) => {
+              failed.push(err);
+              // The next session here says so. When Pail just can't be reached, there's nothing to do but to try again then.
+              const message = refusal(err);
+              if (message) await change(project, (j) => (j.problem = { message, to: place.to!, ...(err instanceof PailApiError && { status: err.status }) }));
+            });
+          if (failed.length > 0) throw failed[0];
         }
       }
     });
@@ -499,7 +531,7 @@ export async function sendWhenQuiet(project: string) {
 
 /** What can't be sent now (Pail can't be reached, or the computer is turned off) goes when the next session starts here. */
 async function sendSoon(project: string) {
-  if (!(await connectedTo()) || (await beingChanged(sendingPath(project)))) return;
+  if ((await waitingIn(await read(project))).length === 0 || (await beingChanged(sendingPath(project)))) return;
   spawn(process.execPath, [fileURLToPath(import.meta.url), "hook", "send-notes", project], { detached: true, windowsHide: true, stdio: "ignore" })
     .on("error", () => {})
     .unref();
@@ -515,10 +547,10 @@ export interface SessionInput {
   prompt?: string;
   last_assistant_message?: string | null;
 }
-const AI = "Claude Code";
 /** A session belongs to the folder it was started in, wherever it goes from there: that's where the next one starts. */
-const startedIn = (input: SessionInput) => projectOf(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? ".");
-const shortId = (id: string) => id.replace(/[^\w-]/g, "").slice(0, 8) || "session";
+const startedIn = (input: SessionInput, ai: string) => projectOf((ai === "Claude Code" && process.env.CLAUDE_PROJECT_DIR) || input.cwd || ".");
+/** Codex numbers its sessions by the time they start, so those begin the same way when two start in the same minute. */
+const shortId = (id: string) => (/^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(id) ? id.slice(-8) : id.replace(/[^\w-]/g, "").slice(0, 8)) || "session";
 
 const sessionIn = (j: Journal, id: string, ai: string, folder: string) => {
   let s = j.sessions.find((x) => x.id === id);
@@ -531,17 +563,17 @@ const toldPath = () => join(stateDir(), "notes-told");
 const ABOUT = "Pail leaves a short note about each session, so the next one can carry on: on this computer and, once it's connected, encrypted in your AI folder. To turn that off: npx pailsafe notes off";
 
 /** During a session: what was asked, what was answered, and that it's over. */
-export async function writeDown(input: SessionInput) {
+export async function writeDown(input: SessionInput, ai: string) {
   if (!input.session_id || !(await notesAreOn()) || !(await exists(toldPath()))) return;
   const id = shortId(input.session_id);
   const at = new Date().toISOString();
-  const project = await startedIn(input);
+  const project = await startedIn(input, ai);
   if (input.hook_event_name === "UserPromptSubmit") {
     const text = plain(input.prompt ?? "", 400).replace(/\s+/g, " ");
     // In a tag of its own, like <task-notification>, it's the program telling itself something.
     if (!text || /^<[a-z]+(-[a-z]+)+[\s>]/.test(text)) return;
     await change(project.name, (j) => {
-      const s = sessionIn(j, id, AI, project.folder);
+      const s = sessionIn(j, id, ai, project.folder);
       s.asked = [...s.asked.slice(0, 1), ...s.asked.slice(1).slice(-4), { at, text }];
       s.at = at;
       s.ended = false;
@@ -551,11 +583,11 @@ export async function writeDown(input: SessionInput) {
     if (!said) return;
     const { folder } = await projectOf(input.cwd ?? project.folder);
     const git = await gitState(folder);
-    await change(project.name, (j) => Object.assign(sessionIn(j, id, AI, folder), { said, saidAt: at, folder, git, at }));
+    await change(project.name, (j) => Object.assign(sessionIn(j, id, ai, folder), { said, saidAt: at, folder, git, at }));
     await sendSoon(project.name);
   } else if (input.hook_event_name === "SessionEnd") {
     if (!(await read(project.name)).sessions.some((s) => s.id === id)) return;
-    await change(project.name, (j) => (sessionIn(j, id, AI, project.folder).ended = true));
+    await change(project.name, (j) => (sessionIn(j, id, ai, project.folder).ended = true));
     await sendSoon(project.name);
   }
 }
@@ -567,21 +599,25 @@ const ago = (when: number) => {
 };
 
 /** The project's note as it is now, with what's on this computer and, if that comes in time, what's in Pail. */
-async function noteOn(project: string, ms: number): Promise<Note & { problem?: unknown }> {
-  const { sessions } = await read(project);
-  if (!(await connectedTo())) return withMine(empty(), sessions);
+async function noteOn(project: string, ai: string, ms: number): Promise<Note & { problem?: unknown }> {
+  const journal = await read(project);
+  const { key, holds } = (await places(journal.sessions, ai)).of(ai);
+  const sessions = journal.sessions.filter(holds);
+  if (!key) return withMine(empty(), sessions);
   try {
-    const note = await (await inPail(project, ms)).read();
+    const note = await (await inPail(project, key, ms)).read();
     return withMine(note, asInPail(sessions, note));
   } catch (problem) {
     return { ...withMine(empty(), sessions), problem };
   }
 }
-/** Something to put right, and not a connection that's down for a moment. */
-const refusal = (problem: unknown) => ((problem instanceof PailApiError && problem.status < 500) || problem instanceof Problem ? problem.message : undefined);
+/** Something to put right, and not a connection that's down for a moment, nor one that's only for reading because its owner wants that. */
+const refusal = (problem: unknown) => (mayNotAdd(problem) || isBehind(problem) ? undefined : reason(problem));
+const mayNotAdd = (problem: unknown) => problem instanceof PailApiError && problem.code === "agent_may_not_add";
+const reason = (problem: unknown) => ((problem instanceof PailApiError && problem.status < 500) || problem instanceof Problem ? problem.message : undefined);
 
 /** When a session starts: where the ones before it got to. */
-export async function pickUp(input: SessionInput) {
+export async function pickUp(input: SessionInput, ai: string) {
   if (!(await notesAreOn())) return null;
   const isFirst = !(await exists(toldPath()));
   if (isFirst) await keep(toldPath(), "The person has been told about notes.\n");
@@ -589,14 +625,14 @@ export async function pickUp(input: SessionInput) {
   // One that's gone back to knows what it was about. Its owner still has to be told that it's noted.
   if (input.source && input.source !== "startup") return isFirst ? { systemMessage: ABOUT } : null;
 
-  const project = await startedIn(input);
-  const to = await connectedTo();
+  const project = await startedIn(input, ai);
   const journal = await read(project.name);
-  if (to && unsent(journal, to).length > 0) await sendSoon(project.name);
-  const { copies, own: { body: own }, problem } = await noteOn(project.name, PATIENCE_MS);
+  const { to } = (await places(journal.sessions, ai)).of(ai);
+  await sendSoon(project.name);
+  const { copies, own: { body: own }, problem } = await noteOn(project.name, ai, PATIENCE_MS);
   // If the note can be read now, what kept it from being read last time has been put right. What keeps it from being saved may not have been.
   const isSolved = !problem && [undefined, 401].includes(journal.problem?.status);
-  const refused = to ? (refusal(problem) ?? (isSolved ? undefined : journal.problem?.message)) : undefined;
+  const refused = to ? (refusal(problem) ?? (isSolved || (journal.problem?.to ?? to) !== to ? undefined : journal.problem?.message)) : undefined;
   const trouble = refused && `The last note didn't get to your AI folder. ${refused}`;
   const there = copies.flatMap((c) => (c.body !== null && c.id !== shortId(input.session_id ?? "") ? [{ ...c, body: c.body }] : []));
   const [last, ...before] = there;
@@ -633,18 +669,19 @@ async function projectAt(folder: string) {
   if (!(await stat(at).catch(() => null))?.isDirectory()) throw new Problem(`There's no folder at ${at}.`);
   return projectOf(at);
 }
-const because = (problem: unknown) => refusal(problem) ?? "Pail couldn't be reached.";
+const because = (problem: unknown) => reason(problem) ?? "Pail couldn't be reached.";
 
-export async function readNotes(folder: string) {
+/** `by`: the AI that asks. Without one, whoever uses the command. */
+export async function readNotes(folder: string, by = "") {
   const { name } = await projectAt(folder);
-  const { problem, ...note } = await noteOn(name, ASKED_PATIENCE_MS);
-  const isConnected = (await connectedTo()) !== null;
+  const { problem, ...note } = await noteOn(name, by, ASKED_PATIENCE_MS);
+  const key = await folderKey(by).catch(() => null);
   const only = problem ? `This is only what's on this computer. ${because(problem)}\n\n` : "";
   if (note.own.body || note.copies.some((c) => c.body !== null)) return `${only}${clip(textOf(name, note), 40_000)}`;
   if (problem) throw new Problem(`There are no notes on ${name} on this computer, and the ones in the AI folder couldn't be looked up. ${because(problem)}`);
-  if (!isConnected) return `There are no notes on ${name} yet. This computer isn't connected to Pail, so there may be some on other computers. To connect it, use the connect tool, or run: npx pailsafe connect`;
+  if (!key) return `There are no notes on ${name} yet. This computer isn't connected to Pail, so there may be some on other computers. To connect it, use the connect tool, or run: npx pailsafe connect`;
   // It can be in another place on the other computer.
-  const alike = [...new Set((await (await inPail(name, ASKED_PATIENCE_MS)).all()).map((f) => f.path))].filter((p) => p.startsWith("notes/") && basename(p) === `${basename(name)}.md`);
+  const alike = [...new Set((await (await inPail(name, key, ASKED_PATIENCE_MS)).all()).map((f) => f.path))].filter((p) => p.startsWith("notes/") && basename(p) === `${basename(name)}.md`);
   return `There are no notes on ${name} yet.${alike.length ? ` There are on a folder of the same name that's kept somewhere else. If that's the one, open it in the AI folder: ${alike.slice(0, 5).join(", ")}` : ""}`;
 }
 
@@ -659,11 +696,15 @@ export async function leaveNote(folder: string, text: string, by: string) {
   const git = await gitState(project.folder);
   const id = shortId(process.env.CLAUDE_CODE_SESSION_ID ?? thisRun);
   const at = new Date().toISOString();
-  await change(project.name, (j) => Object.assign(sessionIn(j, id, safeName(by) || "An AI", project.folder), { note, notedAt: at, git, at }));
-  if (!(await connectedTo())) return `Saved on this computer: the next AI to work on this project here will find it. For their other computers too, connect this one to Pail.`;
+  const ai = safeName(by) || "An AI";
+  await change(project.name, (j) => Object.assign(sessionIn(j, id, ai, project.folder), { note, notedAt: at, git, at }));
+  const { sessions } = await read(project.name);
+  const place = (await places(sessions, ai)).of(sessions.find((s) => s.id === id)?.ai ?? ai);
+  if (!place.key) return `Saved on this computer: the next AI to work on this project here will find it. For their other computers too, connect this one to Pail.`;
   try {
-    await send(project.name);
+    await send(project.name, place);
   } catch (err) {
+    if (mayNotAdd(err)) return `Saved on this computer: the next AI to work on this project here will find it. ${because(err)}`;
     return `Saved on this computer, and not in the AI folder yet. ${because(err)} It's tried again when the next session starts here.`;
   }
   return `Saved in the AI folder, as ${notePath(project.name)}. The next AI to work on this project will find it, on any computer that's connected.`;

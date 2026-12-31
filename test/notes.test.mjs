@@ -13,7 +13,7 @@ let pail, run, folder, mcp, openInFolder, keys, work, env, close;
 let laptop, desktop;
 before(async () => {
   ({ pail, run, folder, mcp, openInFolder, keys, work, env, close } = await standIn());
-  Object.assign(env, { PAIL_NOTES_QUIET_MS: "0", PAIL_NOTES_APART_MS: "0" });
+  Object.assign(env, { PAIL_NOTES_QUIET_MS: "0", PAIL_NOTES_APART_MS: "0", PAIL_UNDO: "off" });
   const computer = async (name) => {
     const home = join(work, name);
     const site = await folder(`${name}/Documents/Site`, { "index.html": "<p>" });
@@ -25,7 +25,7 @@ after(() => close());
 
 /** What Claude Code gets back: null if there was nothing to say. */
 async function hook(on, event, session, input = {}, more = {}) {
-  const r = await run(["hook", "notes"], JSON.stringify({ hook_event_name: event, session_id: session, cwd: on.site, ...input }), { env: { ...on.env, ...more } });
+  const r = await run(["hook", "session"], JSON.stringify({ hook_event_name: event, session_id: session, cwd: on.site, ...input }), { env: { ...on.env, ...more } });
   assert.equal(r.code, 0, r.out);
   return r.out.trim() ? JSON.parse(r.out) : null;
 }
@@ -236,9 +236,10 @@ test("losing the connection right after saving neither doubles a session nor los
   await until("going on", () => newest().includes("Going on."));
   for (const t of ["- Cut off?", "- And now?"]) assert.equal(newest().split(t).length, 2, t);
 
-  // The other computer saves without having seen this one's last, and can't look again.
-  pail.onUpload = async () => {
+  // The other computer saves without having seen this one's last, as before version 0.5, and can't look again.
+  pail.onUpload = async (items) => {
     pail.onUpload = null;
+    items[0].base = undefined;
     await session(laptop, "unseen", ["Did it see me?"], "Not seen yet.");
     await until("saving that", () => newest().includes("Not seen yet."));
     pail.onSaved = () => {
@@ -254,6 +255,16 @@ test("losing the connection right after saving neither doubles a session nor los
   assert.match(given(await start(desktop, "other")), /Not seen yet\./);
   await session(laptop, "next", ["Next"], "Next one.");
   await until("putting it right", () => ["Not seen yet.", "Saved blindly.", "Next one."].every((t) => newest().includes(t)));
+
+  // Since then it's refused, and it looks again first.
+  pail.onUpload = async () => {
+    pail.onUpload = null;
+    await session(laptop, "between", ["In between?"], "Saved in between.");
+    await until("saving that", () => newest().includes("Saved in between."));
+  };
+  await session(desktop, "seeing", ["Seeing"], "Saved on top.");
+  await until("both", () => newest().includes("Saved on top."));
+  assert.ok(newest().includes("Saved in between."));
 });
 
 test("what the person changes, writes or takes out in the note stays that way, and a deleted note doesn't come back", async () => {

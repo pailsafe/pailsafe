@@ -1,61 +1,42 @@
-// What the Claude Code plugin runs around an AI's work. When a session starts it
-// saves the folders their owner chose. Before a command that could delete or
-// rewrite something in one of them, it saves what has changed, so whatever the
-// command does, the files as they were a moment before are in Pail. If that copy
-// can't be made, the owner is asked before the command runs. It never says yes to
-// a command by itself, and with no folders chosen it does nothing at all.
+// What the plugin for Claude Code and Codex runs around an AI's work. It notes what the project's files look
+// like, so that what an AI does can be undone (undo.ts), and where the session got to
+// (notes.ts).
+//
+// When a session starts it also saves the folders their owner chose. Before a command
+// that could delete or rewrite something in one of them, it saves what has changed, so
+// whatever the command does, the files as they were a moment before are in Pail. If
+// that copy can't be made, the owner is asked before the command runs. It never says
+// yes to a command by itself, and with no folders chosen it copies nothing.
 //
 // Each save runs as a program of its own. A command can't be held up for as long as
 // a big upload takes, and one that's cut off halfway starts from nothing the next
 // time, so the save goes on after this has stopped waiting for it.
 
 import { spawn } from "node:child_process";
-import { realpath, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { protectedFolders, uploadToken, type ProtectedFolder } from "./config";
+import { askRecord, protectedFolders, stateDir, uploadToken, type ProtectedFolder } from "./config";
 import { save, type Saved } from "./copies";
-import { pause } from "./keep";
+import { keep, kept, pause } from "./keep";
 import { pickUp, sendWhenQuiet, writeDown, type SessionInput } from "./notes";
+import { nextStep, risk, type Asked } from "./risk";
 import { beingSaved, defaultStatePath, lastSaved } from "./save";
 import type { Shell } from "./shell";
 import { threatened, type Uncopied } from "./threat";
+import { startSync, syncAsks } from "./syncing";
+import { aboutUndo, noteTrouble, undoAtEnd, undoAtPrompt, undoBefore } from "./undo";
 
 interface HookInput extends SessionInput {
   tool_name?: string;
-  tool_input?: { command?: string; file_path?: string; notebook_path?: string };
-}
-
-/** Commands whose point is to delete, move or overwrite. Too many is fine: one that isn't costs a quick check. With two, the second has to come after the first. */
-const DESTRUCTIVE: [RegExp, RegExp?][] = [
-  [/(^|[\s;&|(){}`"'/\\])(rm|rmdir|unlink|shred|trash|trash-put|mv|dd|truncate|del|erase|rd|ri|move|mi|ren|rni|rimraf|del-cli)(\.exe)?(?=$|[\s;&|)"'`])/i],
-  [/\b(remove|move|rename|clear)-(item|content)\b/i],
-  [/\bfind\b/i, /\s-(delete|exec|execdir|ok|okdir)\b/i],
-  [/\bxargs\b/i],
-  [/\brsync\b/i, /--(del|remove-source)/i],
-  [/\brobocopy\b/i, /\/(mir|purge|mov|move)\b/i],
-  [/\brclone\s+(sync|move|delete|purge)/i],
-  [/\baws\b/i, /\bs3\s+sync\b[^]*--delete/i],
-  [/\bg(sutil|cloud)\b/i, /\brsync\b[^]*\s-(\w*d|-delete)/i],
-  [/\bgit\b/i, /\b(clean|reset|checkout|restore|switch|stash|rm|worktree)\b/i],
-  [/\b(sed|perl|ruby)\b/, /\s-\w*i/],
-  [/\b(rmtree|rmSync|rmdirSync|unlinkSync|removeSync|removedirs|remove_dir_all|remove_file|RemoveAll|emptyDir(Sync)?|rm_rf|rm_r|rm_f|os\.remove|fs\.rm|shutil\.move)\b|(\.|::)(unlink|delete)\(|\brm\(/i],
-];
-const isDestructive = (command: string) =>
-  DESTRUCTIVE.some(([first, then]) => {
-    const m = first.exec(command);
-    return m !== null && (!then || then.test(command.slice(m.index)));
-  });
-const READS = new Set("ls dir cat type head tail less more wc grep egrep fgrep rg ag find fd tree pwd cd echo printf date whoami which where file stat du df ps uname true sleep get-childitem get-content select-string get-item test-path get-location measure-object".split(" "));
-
-/** How a command could matter to files: not at all, maybe, or by its nature. */
-export function risk(command: string): "none" | "some" | "high" {
-  if (isDestructive(command)) return "high";
-  const parts = command.split(/[;&|\n]+/).map((p) => p.trim()).filter(Boolean);
-  return !command.includes(">") && parts.every((p) => READS.has(p.split(/\s/)[0]!.toLowerCase())) ? "none" : "some";
+  tool_input?: Asked["tool_input"];
+  /** Codex: its record of the session, and whether what it does is on another computer than this one. */
+  transcript_path?: string | null;
+  tool_target_is_remote?: boolean;
 }
 
 const inside = (child: string, parent: string) => {
@@ -81,7 +62,7 @@ export function reaches(command: string, cwd: string, folder: string) {
 
 /** A command that only might matter can count on a copy this recent, and gets the next one started, once, when there isn't one. */
 const RECENT_MS = 10 * 60 * 1000;
-/** After this, the owner decides whether to wait for the copy. For all the folders together: Claude Code stops waiting for this at 150 seconds. */
+/** After this, the owner decides whether to wait for the copy. For all the folders together: the plugin's settings have an AI's program stop waiting at 150 seconds. */
 const PATIENCE_MS = Number(process.env.PAIL_HOOK_PATIENCE_MS ?? 100_000);
 /** How long a command that only might matter is held up. Most copies are made in less. */
 const MOMENT_MS = Math.min(5_000, PATIENCE_MS);
@@ -91,7 +72,36 @@ const say = (output: object) => new Promise<void>((done) => process.stdout.write
 const failure = (text: string): Saved => ({ allSaved: false, hasFailed: true, isHeld: false, uploaded: 0, uncopied: [], summary: text, text });
 /** What an owner is asked is read, so it doesn't go on for ever. */
 const short = (text: string) => (text.length > 2_000 ? `${text.slice(0, 2_000)}…` : text);
-const ask = (why: string) => say({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: short(why) } });
+/** What there is to say before a command: a question for its owner, or something for the AI to know. */
+type Said = { ask: string } | { tell: string } | { deny: string } | undefined;
+async function answer(said: Said, input: HookInput, ai: string) {
+  if (said && "ask" in said && ai === CODEX) {
+    if (await wasAsked(input)) return;
+    said = { deny: `${short(said.ask)} Nothing has been done yet. Tell the person this in your own words, and stop to ask them to answer with just the word yes, or no. Once their next message is only a yes, do exactly the same again: then it goes through.` };
+  }
+  return said && say({ hookSpecificOutput: { hookEventName: "PreToolUse", ...("tell" in said ? { additionalContext: said.tell } : "ask" in said ? { permissionDecision: "ask", permissionDecisionReason: short(said.ask) } : { permissionDecision: "deny", permissionDecisionReason: said.deny }) } });
+}
+
+/**
+ * Codex can't ask its user something for a hook, only refuse. So it's refused, with
+ * the question for its AI to pass on, and exactly the same goes through once the
+ * person has said yes. guard.mjs marks that when their next message does, and the one
+ * after it ends it. An AI that just tries again gets nowhere.
+ */
+async function wasAsked({ session_id: session = "", cwd, tool_input: given }: HookInput) {
+  const path = join(stateDir(), "asked", `${session.replace(/[^\w-]/g, "").slice(0, 64)}.${createHash("sha256").update(JSON.stringify([cwd, given])).digest("hex").slice(0, 24)}`);
+  if ((await kept(path).catch(() => null)) === "answered") {
+    await rm(path, { force: true });
+    return true;
+  }
+  await keep(path, "asked");
+  // Those that nobody came back to.
+  for (const old of await readdir(dirname(path))) {
+    const at = join(dirname(path), old);
+    if (Date.now() - ((await stat(at).catch(() => null))?.mtimeMs ?? Date.now()) > 24 * 60 * 60_000) await rm(at, { force: true });
+  }
+  return false;
+}
 /** A path as it was given, and where it really is, if a link or a short name leads there. */
 const both = async (path: string) => [...new Set([path, await realpath(path).catch(() => path)])];
 
@@ -208,19 +218,19 @@ export async function losing<T extends Uncopied & { folder: string }>(command: s
   }
 }
 
-async function beforeTool(input: HookInput, folders: ProtectedFolder[]) {
+async function beforeTool(input: HookInput, folders: ProtectedFolder[], shell: Shell): Promise<Said> {
   const cwd = resolve(input.cwd ?? ".");
-  const path = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-  const command = input.tool_input?.command ?? "";
-  const level = path ? "some" : risk(command);
+  const { files, command } = nextStep(input);
+  const isEdit = files.length > 0;
+  const level = isEdit ? "some" : risk(command);
   if (level === "none") return;
   const until = Date.now() + (level === "high" ? PATIENCE_MS : MOMENT_MS);
   const cwds = await both(cwd);
-  const links = path ? [] : await aliases(command, cwds, folders.map((f) => f.folder));
+  const links = isEdit ? [] : await aliases(command, cwds, folders.map((f) => f.folder));
   const at: ProtectedFolder[] = [];
   for (const f of folders) {
     const folder = await both(f.folder);
-    if (!folder.some((to) => (path ? inside(resolve(cwd, path), to) : cwds.some((from) => reaches(command, from, to)) || links.some((l) => inside(l.whole, to) || inside(to, l.whole))))) continue;
+    if (!folder.some((to) => (isEdit ? files.some((f) => inside(resolve(cwd, f), to)) : cwds.some((from) => reaches(command, from, to)) || links.some((l) => inside(l.whole, to) || inside(to, l.whole))))) continue;
     // Gone, or on a drive that isn't plugged in: there's nothing to save, and the start of a session is when that's said.
     if (!(await isThere(f.folder))) continue;
     if (level === "some") {
@@ -234,19 +244,29 @@ async function beforeTool(input: HookInput, folders: ProtectedFolder[]) {
   // Something that only might touch the files isn't worth stopping for.
   if (unsaved.length > 0 && level === "high") {
     const why = unsaved.map(({ r }) => ("still" in r ? `Pail is still saving it${/ of /.test(r.still) ? ` (${r.still} files so far)` : ""}, and goes on while you decide.` : r.text));
-    return ask(`This command could change files in ${unsaved.map((u) => u.folder).join(" and ")}, and Pail doesn't have a copy of all of them yet. ${why.join(" ")}`);
+    return { ask: `This command could change files in ${unsaved.map((u) => u.folder).join(" and ")}, and Pail doesn't have a copy of all of them yet. ${why.join(" ")}` };
   }
   if (level === "high") {
     // The copy is up to date, but not everything is in it.
     const all = results.flatMap(({ folder, r }) => ("uncopied" in r ? r.uncopied.map((u) => ({ ...u, folder })) : []));
-    const lost = await losing(command, cwds.at(-1)!, all, input.tool_name === "PowerShell" ? "powershell" : "bash", links);
+    const lost = await losing(command, cwds.at(-1)!, all, shell, links);
     if (lost.length > 0) {
       const what = lost.slice(0, 5).map((l) => `${l.path} (${l.isUndecided ? "nobody has decided whether to copy it" : /[\\/]\.(git|hg|svn)$/.test(l.path) ? "the project's history, with any commits that aren't pushed" : "its owner chose to leave it out"})`);
-      return ask(`This command could delete something Pail has no copy of: ${what.join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.`);
+      return { ask: `This command could delete something Pail has no copy of: ${what.join(", ")}${lost.length > 5 ? ` and ${lost.length - 5} more` : ""}.` };
     }
   }
   const saved = results.flatMap(({ r }) => ("uploaded" in r && r.uploaded > 0 ? [r.summary] : []));
-  if (saved.length > 0) await say({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: `Before this ran, Pail saved a copy. ${saved.join(" ")}` } });
+  return saved.length > 0 ? { tell: `Before this ran, Pail saved a copy. ${saved.join(" ")}` } : undefined;
+}
+
+/** A command isn't held up longer than this for undo. */
+const UNDO_MS = 30_000;
+/** Whatever goes wrong with undo, a session does without it rather than being told about it every time. It's said to whoever asks for undo. */
+async function withUndo<T>(work: Promise<T>): Promise<T | undefined> {
+  return work.catch(async (err: unknown) => {
+    await noteTrouble(err).catch(() => {});
+    return undefined;
+  });
 }
 
 async function atStart(folders: ProtectedFolder[]) {
@@ -264,27 +284,56 @@ async function atStart(folders: ProtectedFolder[]) {
   if (problems.flat().length > 0) await say({ systemMessage: `Pail couldn't save everything it looks after.\n${problems.flat().join("\n")}` });
 }
 
-export async function hook([what, folder, name]: string[]) {
-  if (what === "save" && folder && name) return saveAndTell(folder, name);
-  if (what === "send-notes" && folder) return sendWhenQuiet(folder);
+declare global {
+  /** What the plugin was told on its standard input, if guard.mjs has read that already. */
+  var pailHookInput: string | undefined;
+}
+async function readInput() {
+  if (globalThis.pailHookInput !== undefined) return globalThis.pailHookInput;
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
-  const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as HookInput;
-  const before = input.hook_event_name === "PreToolUse";
-  if (what === "notes") {
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+const CODEX = "Codex";
+/** `session` is around an answer, and `tool` (or nothing) before a step. After it comes which AI it is: Claude Code, if it isn't said. */
+export async function hook([what, whose, name]: string[], version: string) {
+  if (what === "save" && whose && name) return saveAndTell(whose, name);
+  if (what === "send-notes" && whose) return sendWhenQuiet(whose);
+  const ai = whose === "codex" ? CODEX : "Claude Code";
+  const input = JSON.parse(await readInput()) as HookInput;
+  const event = input.hook_event_name;
+  if (ai === CODEX) await askRecord(input.transcript_path);
+  if (what === "session") {
     // A session does without its notes rather than being told about an error every time.
-    const said = await (input.hook_event_name === "SessionStart" ? pickUp(input) : writeDown(input)).catch(() => null);
-    return said ? say(said) : undefined;
+    if (event !== "SessionStart") return void (await Promise.all([withUndo(event === "UserPromptSubmit" ? undoAtPrompt(input, ai) : undoAtEnd(input)), writeDown(input, ai).catch(() => {})]));
+    const [said, about, asks] = await Promise.all([pickUp(input, ai).catch(() => null), withUndo(aboutUndo()), syncAsks().catch(() => undefined), startSync(version).catch(() => false)]);
+    if (!said && !about && !asks) return;
+    return say({ ...said, systemMessage: [[said?.systemMessage, about].filter(Boolean).join(" "), asks].filter(Boolean).join("\n") || undefined });
   }
+  // On another computer, which has files of its own.
+  if (input.tool_target_is_remote) return;
+  const isBefore = event === "PreToolUse";
+  // First, because it's quick and stays on this computer.
+  const undo = isBefore ? await Promise.race([withUndo(undoBefore(input, ai)), pause(UNDO_MS).then(() => withUndo(Promise.reject(new Error("It took too long, so what one command changed may be missing."))))]) : undefined;
+  // Codex calls everything it runs Bash. On Windows that's PowerShell.
+  const shell = nextStep(input).isPowerShell || (ai === CODEX && isWindows) ? "powershell" : "bash";
+  const copied = await copies(input, isBefore, shell);
+  if (undo?.ask) return answer({ ask: [undo.ask, copied && "ask" in copied ? copied.ask : ""].filter(Boolean).join(" ") }, input, ai);
+  return answer(copied, input, ai);
+}
+
+/** The folders their owner chose. */
+async function copies(input: HookInput, isBefore: boolean, shell: Shell): Promise<Said> {
   try {
     const folders = await protectedFolders();
     if (folders.length === 0) return;
-    if (before) await beforeTool(input, folders);
-    else if (input.hook_event_name === "SessionStart") await atStart(folders);
+    if (isBefore) return await beforeTool(input, folders, shell);
+    if (input.hook_event_name === "SessionStart") await atStart(folders);
   } catch (err) {
     // Ending with an error would stop every command there is, the one that puts this right too.
     const why = err instanceof Error ? err.message : String(err);
-    if (!before) await say({ systemMessage: why });
-    else if (risk(input.tool_input?.command ?? "") === "high") await ask(`This command could delete files, and Pail couldn't save a copy first. ${why}`);
+    if (!isBefore) await say({ systemMessage: why });
+    else if (risk(nextStep(input).command) === "high") return { ask: `This command could delete files, and Pail couldn't save a copy first. ${why}` };
   }
 }

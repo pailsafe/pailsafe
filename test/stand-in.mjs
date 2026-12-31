@@ -15,18 +15,33 @@ import sodium from "libsodium-wrappers-sumo";
 
 export const program = fileURLToPath(new URL("../dist/pailsafe.mjs", import.meta.url));
 export const PART = 1024 * 1024;
-const FOLDER = "01JGFJJZ00ABCDEFGHJKMNPQRS";
 const b64 = (bytes) => Buffer.from(bytes).toString("base64url");
 const bytesOf = (text) => new Uint8Array(Buffer.from(text, "base64url"));
 
 export async function standIn() {
   await sodium.ready;
   const secret = b64(randomBytes(32));
-  const folderSecret = b64(randomBytes(32));
-  const folderKey = new Uint8Array(randomBytes(32));
+  /** The AI folders there are, by the secret an AI's connection has for one. */
+  const folders = new Map();
+  /** Another folder, or another connection to one there is. Gives its key, as an AI gets it. */
+  const newFolder = ({ to, mayAdd = true } = {}) => {
+    const given = randomBytes(32).toString("base64url");
+    const f = to ?? { id: `01JGFJJZ00ABCDEFGHJKMNPQ${String(folders.size).padStart(2, "0")}`, key: new Uint8Array(randomBytes(32)) };
+    folders.set(given, { ...f, mayAdd });
+    return `pailai.${given}.${f.id}.${b64(f.key)}`;
+  };
+  const folderKey = newFolder();
   const owner = sodium.crypto_box_keypair();
-  /** `calls`: everything that was asked. `refuse`: an answer for all of it. `onUpload`: runs just before an upload is let through, and `onSaved` once it's in. */
-  const pail = { calls: [], refuse: null, onUpload: null, onSaved: null, uploads: new Map() };
+  /** `calls`: everything that was asked. `refuse`: an answer for all of it. `onUpload`: runs just before an upload is let through, and gets what it's of, and `onSaved` once it's in. `onList`: runs before everything is listed, and can refuse. `resets`: how many times it says to list everything again. */
+  const pail = { calls: [], refuse: null, onUpload: null, onSaved: null, onList: null, resets: 0, uploads: new Map(), changes: 0, waiting: new Set() };
+  /** The folder changed: what these are gets its next number, and whoever waits for one hears of it. */
+  pail.changed = (...uploads) => {
+    pail.changes++;
+    for (const u of uploads) u.n = pail.changes;
+    for (const go of pail.waiting) go();
+  };
+  /** As its owner deletes something in the app, or puts it back. */
+  pail.bin = (u, isBinned = true) => ((u.binned = isBinned), pail.changed(u));
   let url;
 
   const server = createServer(async (req, res) => {
@@ -44,7 +59,8 @@ export async function standIn() {
     }
     pail.calls.push(`${req.method} ${path.replace(/[0-9a-f]{12}/, ":id")}`);
     const inFolder = path.startsWith("/api/v1/");
-    if (req.headers.authorization !== `Bearer ${inFolder ? `pailagent_${folderSecret}` : secret}`) return reply(401, { error: "unauthorized", message: "This key doesn't work any more" });
+    const mine = inFolder ? folders.get(/^Bearer pailagent_(.+)$/.exec(req.headers.authorization)?.[1]) : null;
+    if (inFolder ? !mine : req.headers.authorization !== `Bearer ${secret}`) return reply(401, { error: "unauthorized", message: "This key doesn't work any more" });
     if (pail.refuse) return reply(pail.refuse.status, pail.refuse);
     const sent = body.length ? JSON.parse(body) : {};
     const put = (id, what) => ({ url: `${url}/storage/${id}/${what}`, headers: {} });
@@ -52,11 +68,16 @@ export async function standIn() {
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       items: sent.items.map((item) => {
         const id = randomBytes(6).toString("hex");
-        pail.uploads.set(id, { item, parts: [], done: false, folder: inFolder });
+        pail.uploads.set(id, { item, parts: [], done: false, folder: mine?.id });
         const original = item.length > PART ? { kind: "multipart", partSize: PART, parts: Math.ceil(item.length / PART) } : { kind: "single", request: put(id, "original") };
         return { [idName]: id, original, preview: put(id, "preview"), thumb: put(id, "thumb") };
       }),
     });
+    /** The newest version there is of the same file. */
+    const newestOf = (series) => [...pail.uploads].filter(([, u]) => u.folder === mine.id && u.done && !u.binned && u.item.series === series).sort(([, a], [, b]) => (a.at < b.at ? 1 : -1))[0]?.[0] ?? null;
+    /** Whether somebody saved a newer one than this was made from. */
+    const isBehind = (series, base) => base !== undefined && newestOf(series) !== base && !(base && pail.uploads.get(base)?.item.series === null);
+    const listed = ([id, u]) => ({ id, ...u.item, archivedAt: u.at, tier: u.tier ?? "instant", byAgent: u.byAgent ?? true });
     const complete = (ids) => ids.forEach((id) => Object.assign(pail.uploads.get(id), { done: true, at: new Date(Date.now() + pail.uploads.size).toISOString() }));
     const parts = /^\/api\/(?:deposit\/uploads|v1\/uploads\/instant)\/(\w+)\/parts$/.exec(path);
     if (parts) return reply(200, { parts: sent.parts.map((n) => put(parts[1], `part/${n}`)) });
@@ -69,19 +90,40 @@ export async function standIn() {
       case "/api/deposit/uploads/complete":
         return complete(sent.ids), reply(200, { deposits: sent.ids.length, originalBytes: 0 });
       case "/api/v1/uploads/instant":
-        assert.equal(sent.libraryId, FOLDER);
-        await pail.onUpload?.();
+        assert.equal(sent.libraryId, mine.id);
+        if (!mine.mayAdd) return reply(403, { error: "agent_may_not_add", message: "This connection can look and open files, but not add any" });
+        await pail.onUpload?.(sent.items);
+        if (sent.items.some((i) => isBehind(i.series, i.base))) return reply(409, { error: "newer_version", message: "Somebody saved a newer version" });
         return reply(201, reserve("itemId"));
       case "/api/v1/uploads/instant/complete":
+        if (sent.itemIds.some((id) => isBehind(pail.uploads.get(id).item.series, pail.uploads.get(id).item.base && (sent.bases?.[id] ?? pail.uploads.get(id).item.base)))) return reply(409, { error: "newer_version", message: "Somebody saved a newer version" });
         complete(sent.itemIds);
+        pail.changed(...sent.itemIds.map((id) => pail.uploads.get(id)));
         await pail.onSaved?.();
         return reply(200, { items: sent.itemIds.length, originalBytes: 0 });
       case "/api/v1/items":
-        assert.equal(searchParams.get("libraryId"), FOLDER);
+        assert.equal(searchParams.get("libraryId"), mine.id);
+        if (await pail.onList?.()) return reply(503, { error: "unavailable", message: "Try again later" });
         const series = searchParams.get("series");
-        return reply(200, { nextCursor: null, items: [...pail.uploads].filter(([, u]) => u.folder && u.done && (!series || !u.item.series || u.item.series === series)).map(([id, u]) => ({ id, ...u.item, archivedAt: u.at, tier: u.tier ?? "instant", byAgent: u.byAgent ?? true })) });
+        return reply(200, { nextCursor: null, items: [...pail.uploads].filter(([, u]) => u.folder === mine.id && u.done && !u.binned && (searchParams.get("removed") === "include" || !u.item.removed) && (!series || !u.item.series || u.item.series === series)).map(listed) });
+      case "/api/v1/items/changes": {
+        assert.equal(searchParams.get("libraryId"), mine.id);
+        const since = searchParams.get("since");
+        if (since === null) return reply(200, { next: pail.changes, items: [], gone: [] });
+        if (Number(since) === pail.changes && Number(searchParams.get("wait") ?? 0) > 0) {
+          await new Promise((go) => {
+            const timer = setTimeout(go, Number(searchParams.get("wait")) * 1000);
+            const over = () => (clearTimeout(timer), pail.waiting.delete(over), go());
+            pail.waiting.add(over);
+            res.on("close", over);
+          });
+        }
+        if (pail.resets > 0) return pail.resets--, reply(200, { next: pail.changes, items: [], gone: [], reset: true });
+        const news = [...pail.uploads].filter(([, u]) => u.folder === mine.id && u.done && u.n > Number(since));
+        return reply(200, { next: pail.changes, items: news.filter(([, u]) => !u.binned).map(listed), gone: news.filter(([, u]) => u.binned).map(([id]) => id) });
+      }
       case "/api/v1/items/originals":
-        return reply(200, { originals: sent.ids.map((id) => put(id, "original")) });
+        return reply(200, { originals: sent.ids.map((id) => ({ itemId: id, ...put(id, "original") })) });
       default:
         return reply(path.endsWith("/cancel") ? 204 : 404);
     }
@@ -183,7 +225,7 @@ export async function standIn() {
   function openInFolder(u) {
     const key = (wrapped, label) => {
       const blob = bytesOf(wrapped);
-      return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, blob.subarray(25), label, blob.subarray(1, 25), folderKey);
+      return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, blob.subarray(25), label, blob.subarray(1, 25), [...folders.values()].find((f) => f.id === u.folder).key);
     };
     return decrypt(u, key(u.item.wrappedFileKey, "pail:file-key"), key(u.item.wrappedPreviewKey, "pail:preview-key"));
   }
@@ -198,7 +240,10 @@ export async function standIn() {
     mcp,
     openCopy,
     openInFolder,
-    keys: { uploadToken: `pailup.${secret}.${b64(owner.publicKey)}`, folderKey: `pailai.${folderSecret}.${FOLDER}.${b64(folderKey)}` },
+    newFolder,
+    /** The folder a key is for. */
+    folderOf: (key) => folders.get(key.split(".")[1]),
+    keys: { uploadToken: `pailup.${secret}.${b64(owner.publicKey)}`, folderKey },
     close: async () => {
       server.closeAllConnections();
       server.close();

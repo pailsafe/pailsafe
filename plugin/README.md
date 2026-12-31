@@ -2,48 +2,66 @@
 
 ![Pail](./logo.png)
 
-Claude carries on where the last session stopped, on any of your computers, and your files stay yours:
+For Claude Code and Codex. Say "undo that", carry on where the last session stopped, and keep your files yours:
 
-- **Notes that carry on.** When a session stops, a short note is left on its project: what you asked and where Claude got to.
-  The next session reads it when it starts. It works from the first minute, with no account. Connect Pail and it works
-  between your computers, and for Codex and other AIs too. The notes move, the project's own files don't: keep those in Git,
-  or have Claude put them in your AI folder.
+- **Undo.** Every file goes back to how it was before you asked, also when a command changed or deleted it. It works from the
+  first minute with no account, and everything for it stays on your computer.
+- **Notes that carry on.** When a session stops, a short note is left on its project: what you asked and where the AI got to.
+  The next session reads it when it starts. No account needed. Connect Pail and it works between your computers, and
+  between Claude Code, Codex and other AIs. The notes move, the project's own files don't: keep those in Git, or in a folder you sync.
 - **An AI folder.** Files you and all of your AIs share. Start something in Claude Code and go on with it in Codex or on
-  another computer, or put a file there yourself for Claude to use. Any AI you connect can find, open and save files there.
+  another computer, or put a file there yourself for them to use. Any AI you connect can find, search, open and save files there.
   None of them can delete one, and saving over a file keeps the earlier version for 30 days.
+- **The same folder on every computer.** Your notes, or the instructions and skills your AIs use, kept the same through your AI folder.
 - **Copies of your folders.** Backups that nothing on your computer can delete, change or read, an AI included. Choose a
-  folder once, and what changed in it is saved before Claude runs a command that could delete or change its files.
+  folder once, and what changed in it is saved before the AI runs a command that could delete or change its files.
 
-Everything is encrypted on your computer. The first 5 GB are free and don't need a card. Prices after that:
+Everything is encrypted before it leaves your computer. The first 5 GB are free and don't need a card. Prices after that:
 https://pailsafe.com/pricing
 
 ## Start
+
+In Claude Code:
 
 ```
 /plugin install pailsafe --marketplace pailsafe/pailsafe
 ```
 
-Then ask Claude to connect Pail. A page opens in your browser: sign in or make an account, and press Connect. Then try:
+For Codex, in a terminal. Then type `/hooks` in Codex and trust the ones from Pail, which it asks for once more after an update:
 
-- Stop for the day. Tomorrow, start Claude in the same project and say "carry on"
+```
+codex plugin marketplace add pailsafe/pailsafe
+codex plugin add pailsafe@pailsafe
+```
+
+Undo and notes work now. For the rest, ask your AI to connect Pail. A page opens in your browser: sign in or make an account, and
+press Connect. Then try:
+
+- "What did you just change?" and "Undo that"
+- Stop for the day. Tomorrow, start it in the same project and say "carry on"
 - "Save this report in my AI folder"
 - "Protect my Photos folder"
 
-You need [Node.js](https://nodejs.org) 22 or newer. It works in Claude Code, and in Cowork when the session runs on your
-own computer.
+You need [Node.js](https://nodejs.org) 22 or newer. It works in Claude Code, in Cowork when the session runs on your
+own computer, and in Codex on the command line and in its desktop app.
 
 ## What it runs
 
-- `pailsafe.mjs mcp`: the tools `list_files`, `open_file`, `download_file`, `save_file`, `read_notes`, `leave_note`,
-  `check_copy`, `save_copy`, `protect_folder` and `connect`.
+- `pailsafe.mjs mcp`: the tools `list_changes`, `undo_changes`, `list_files`, `search_files`, `open_file`, `download_file`,
+  `save_file`, `read_notes`, `leave_note`, `sync_folder`, `check_copy`, `save_copy`, `protect_folder` and `connect`.
+- `hooks/guard.mjs`, for undo: when you send a message, before each shell command and file edit, and after each answer. It keeps
+  what the project's files looked like, for 14 days and on this computer only. You're told when your first session starts, and
+  nothing is kept before that. To keep nothing, and delete what was kept: `npx pailsafe undo off`.
 - `hooks/guard.mjs`, for the notes: when a session starts, when you send a message, and after each answer. The note is made
   of what was said, without asking a model for anything. What looks like a password or a key is left out, which can't
   catch everything. You're told about notes when your first session starts, and nothing is written down before that. To have
   none, and delete what was noted on this computer: `npx pailsafe notes off`.
 - `hooks/guard.mjs`, for your folders: when a session starts, and before each shell command and file edit. Until you protect a folder it
   reads one small settings file and stops. After that it saves what changed in the folders you chose, if the command could
-  touch them. If the copy can't be made, it asks you before a command that deletes, moves or overwrites. It never approves
+  touch them. If the copy can't be made, it asks you before a command that deletes, moves or overwrites. A hook in Codex can't
+  ask, so there the command is refused, Codex asks you, and it goes through once you've answered. It never approves
   a command, and it doesn't send your commands anywhere.
+- `pailsafe.mjs sync`, only once you've chosen a folder to keep the same: it goes on in the background until you turn it off.
 - `connect` listens on 127.0.0.1 for up to 15 minutes, so the page in your browser can hand over the keys. They're
   encrypted for this program alone.
 
@@ -55,7 +73,7 @@ What's already saved is safe either way.
 
 ## What it sends, and where
 
-Only to pailsafe.com and the storage addresses it hands out (Amazon S3 and CloudFront, and Backblaze B2):
+What undo keeps isn't sent anywhere. Everything else goes only to pailsafe.com and the storage addresses it hands out (Amazon S3 and CloudFront, and Backblaze B2):
 
 - the files you or Claude save, encrypted, and their sizes
 - their names, folders and dates, and which AI saved a file, encrypted

@@ -60,8 +60,20 @@ export interface ItemMeta {
   path?: string;
   /** Added through a collect link: the name the guest gave, if they gave one. */
   from?: string;
+  /** Left by a guest as a message, for the guest book, rather than as a photo of the day. */
+  message?: "text" | "voice" | "video";
+  /** What a written message says. The file holds the same words. */
+  text?: string;
+  /** Which of the owner's ideas for photos this one answers. */
+  idea?: string;
   /** Saved in an AI folder: which program did it, as it calls itself. */
   by?: string;
+  /** It can be run as a program, on computers where a file has to say so. */
+  executable?: true;
+  /** Only its owner could read it, on a computer where a file has to say so. */
+  private?: true;
+  /** There's nothing in the file. Pail keeps at least one byte, which isn't part of it. */
+  empty?: true;
 }
 
 /**
@@ -78,6 +90,16 @@ export function safeName(name: unknown): string {
     .trim()
     .slice(0, 200);
   return base && base !== "." && base !== ".." ? base : "untitled";
+}
+
+/**
+ * What an AI calls itself. Null if it doesn't say, or says that it's the person:
+ * Pail knows which of the two saved something, but not what the name should be.
+ */
+export function nameOfAi(by: unknown): string | null {
+  if (typeof by !== "string") return null;
+  const name = safeName(by).slice(0, 80);
+  return name === "untitled" || /^(you|me|yourself|the owner|pail|pailsafe)$/i.test(name.normalize("NFKC").replace(/[^\p{L}\p{N} ]/gu, "").trim()) ? null : name;
 }
 
 /** A relative path that can't escape the folder it's restored into. */
@@ -108,6 +130,8 @@ export interface SourceFile {
   /** The file's fingerprint in the library it's going into (`existingIn` works it out). */
   fingerprint: string;
   contentHash?: string;
+  /** In an AI folder: which file this is a version of (`seriesIn`). */
+  series?: string;
 }
 
 export const iterate = (source: ByteSource): AsyncIterable<Uint8Array> =>
@@ -305,8 +329,8 @@ export function createDepositClient(options: { baseUrl: string; fetch?: typeof f
     status: () => call<{ maxBytes: number; keepDays: number; waitingBytes: number }>(""),
     /** The same for a collect link: what its page shows, still encrypted with the link's key. */
     page: async () => {
-      const p = await call<{ page: string; expiresAt: string | null; ended: boolean; taking: boolean }>("");
-      return { ...p, page: fromB64(p.page) };
+      const p = await call<{ page: string; cover?: string | null; expiresAt: string | null; ended: boolean; taking: boolean }>("");
+      return { ...p, page: fromB64(p.page), cover: p.cover ? fromB64(p.cover) : null };
     },
     create: (items: DepositUpload[]) =>
       call<{ items: DepositSlot[]; expiresAt: string }>("/uploads", {
@@ -363,6 +387,13 @@ interface Reserved {
 }
 type Prepared = Parameters<typeof encryptOriginal>[0] & { encryptedPreview: Uint8Array; encryptedThumb: Uint8Array };
 
+const SMALL = 1024 * 1024;
+/** At the same time, and none is still on its way when it's over, also when one of them failed. */
+async function all(these: (() => Promise<void>)[]) {
+  const failed = (await Promise.allSettled(these.map((f) => f()))).find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 /**
  * Sends files into the places reserved for them, each as its own object. If one
  * fails, those that had arrived whole are still kept, and the rest are cancelled.
@@ -386,10 +417,14 @@ export async function sendFiles<T>(
         signParts: (n) => calls.parts(slot.id, n).then((r) => r.parts),
         onSent: (bytes) => onSent(sentBefore + bytes),
       });
-      await encryptOriginal(p, (chunk) => writer.write(chunk));
-      await writer.close();
-      await withRetries(() => put(slot.preview, p.encryptedPreview, p.encryptedPreview.length));
-      await withRetries(() => put(slot.thumb, p.encryptedThumb, p.encryptedThumb.length));
+      const original = async () => {
+        await encryptOriginal(p, (chunk) => writer.write(chunk));
+        await writer.close();
+      };
+      const pictures = [() => withRetries(() => put(slot.preview, p.encryptedPreview, p.encryptedPreview.length)), () => withRetries(() => put(slot.thumb, p.encryptedThumb, p.encryptedThumb.length))];
+      // With a small file they go along. A big one could fail on the way, and they'd have gone for nothing.
+      if (p.upload.length > SMALL) await original();
+      await all([...(p.upload.length > SMALL ? [] : [original]), ...pictures]);
       sentBefore += p.upload.length;
       finished.push(slot.id);
     }

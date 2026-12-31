@@ -17,6 +17,8 @@ export interface SyncedFile {
   modifiedAt: Date;
   /** Changes whenever the file is written to, whatever its dates are set to afterwards: enough to know it's as it was without reading it. */
   stamp: string;
+  /** Its permissions, where the project was read (project.ts). */
+  mode?: number;
 }
 
 export const toPosix = (p: string) => p.split(sep).join("/");

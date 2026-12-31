@@ -5,13 +5,13 @@
     "email": "hello@pailsafe.com"
   },
   "metadata": {
-    "description": "The Pail plugin for Claude Code"
+    "description": "The Pail plugin for Claude Code and Codex"
   },
   "plugins": [
     {
       "name": "pailsafe",
       "source": "./plugin",
-      "description": "Your AIs carry on where the last one stopped, in one private folder they share. Encrypted.",
+      "description": "Undo, session notes, a shared folder and undeletable backups for Claude Code, Codex and other AIs",
       "category": "productivity"
     }
   ]

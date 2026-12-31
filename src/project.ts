@@ -4,7 +4,7 @@
 // and what's big and in doubt waits for its owner. Whatever isn't copied is said.
 
 import type { Stats } from "node:fs";
-import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { SKIP_DIRS, skipFile, toPosix, type SyncedFile } from "./folder";
 import { git, type GitSaid } from "./git";
@@ -41,7 +41,19 @@ export interface Project {
   silent: { path: string; trouble: NonNullable<GitSaid["trouble"]> }[];
   /** The rules that made a difference. */
   used: Set<Rule>;
+  /** With `exact`: links as they are, and where each leads. */
+  symlinks: { path: string; to: string }[];
+  /** Every folder it went through, by where it really is, also those with nothing in them. */
+  folders: string[];
 }
+
+export interface ReadOptions {
+  /** As it is on this disk, to be able to put it back: empty files too, and links as links instead of what they lead to. */
+  exact?: boolean;
+  /** More files than this, and it stops (`TooMany`). */
+  most?: number;
+}
+export class TooMany extends Error {}
 
 /** A repository's own folder can't be made again. The rest of what's always left out can, or is rubbish. */
 const HISTORY = new Set([".git", ".hg", ".svn"]);
@@ -101,12 +113,14 @@ interface Way {
   tops: string[];
 }
 
-export async function readProject(dir: string, rules: Rule[]): Promise<Project> {
+export async function readProject(dir: string, rules: Rule[], { exact = false, most = Infinity }: ReadOptions = {}): Promise<Project> {
   const root = resolve(dir);
   const realRoot = await realpath(root);
   const small: Project["small"] = [];
   const silent: Project["silent"] = [];
   const used = new Set<Rule>();
+  const symlinks: Project["symlinks"] = [];
+  let met = 0;
   const ignored = new Set<string>();
   /** Everything in these is in doubt, because Git had no answer. */
   const unsure = new Set<string>();
@@ -151,7 +165,7 @@ export async function readProject(dir: string, rules: Rule[]): Promise<Project> 
   const take = async (path: string, real: string, info: Stats, way: Way, basket: Basket, isLink = false) => {
     if (!info.isDirectory()) {
       if (way.how === "settled" && !way.isAsked && (basket.doubtful += info.size) > basket.limit) throw new TooBig();
-      basket.files.push({ path: shown(path), absolute: path, size: info.size, modifiedAt: info.mtime, stamp: `${info.size}:${info.mtimeMs}:${info.ctimeMs}` });
+      basket.files.push({ path: shown(path), absolute: path, size: info.size, modifiedAt: info.mtime, stamp: `${info.size}:${info.mtimeMs}:${info.ctimeMs}`, mode: info.mode });
       return;
     }
     if (way.how !== "out") {
@@ -175,7 +189,15 @@ export async function readProject(dir: string, rules: Rule[]): Promise<Project> 
       for (const e of entries) if (e.isDirectory()) void askAhead(join(real, e.name));
     }
     const inside = isLink ? { ...way, tops: [...way.tops, real] } : way;
-    for (const e of entries) await visit(join(path, e.name), real, inside, basket);
+    for (const e of entries) {
+      if (++met > most) throw new TooMany();
+      if (exact && e.isSymbolicLink()) {
+        const to = await readlink(join(path, e.name)).catch(() => null);
+        if (to !== null && way.how !== "out") symlinks.push({ path: shown(join(path, e.name)), to });
+        continue;
+      }
+      await visit(join(path, e.name), real, inside, basket);
+    }
   };
 
   /** Decides about something, and goes into it if any of it is copied. */
@@ -193,7 +215,7 @@ export async function readProject(dir: string, rules: Rule[]): Promise<Project> 
     }
     const isFolder = info.isDirectory();
     // Nothing in it, or a pipe or a device.
-    if (!isFolder && !(info.isFile() && info.size > 0)) return;
+    if (!isFolder && !(info.isFile() && (info.size > 0 || exact))) return;
     const own = join(realParent, name);
     const real = isFolder ? await realpath(path).catch(() => own) : own;
     const spot: Spot = { path: home(path), real, isFolder };
@@ -246,6 +268,7 @@ export async function readProject(dir: string, rules: Rule[]): Promise<Project> 
       for (const l of trial.leftOut) basket.leftOut.push(l);
       for (const u of trial.unreadable) basket.unreadable.push(u);
       for (const l of trial.passed) basket.passed.push(l);
+      for (const f of trial.took) basket.took.push(f);
       if (trial.doubtful > 0 && isIgnored) small.push({ path: `${shown(path)}${isFolder ? "/" : ""}`, bytes: trial.doubtful });
       return;
     }
@@ -267,7 +290,7 @@ export async function readProject(dir: string, rules: Rule[]): Promise<Project> 
     else if (isAsked) await take(path, real, await stat(path), { how: "settled", isAsked, tops: [realRoot, real] }, basket);
     else leave(basket, { path, isFolder }, "link");
   }
-  return { files: basket.files, leftOut: basket.leftOut, unreadable: basket.unreadable, links, small, silent, used };
+  return { files: basket.files, leftOut: basket.leftOut, unreadable: basket.unreadable, links, small, silent, used, symlinks, folders: basket.took };
 }
 const emptyBasket = (limit: number): Basket => ({ files: [], leftOut: [], unreadable: [], passed: [], took: [], doubtful: 0, limit });
 

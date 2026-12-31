@@ -102,7 +102,10 @@ async function held(lock: string) {
  * folder's notes that means one save at a time: two at once would send the same
  * files twice. The next one waits, and then finds most of it done.
  */
-export async function alone<T>(path: string, work: () => Promise<T>): Promise<T> {
+export async function alone<T>(path: string, work: () => Promise<T>): Promise<T>;
+/** With `isPatient` false: null if somebody else is at it, instead of waiting for them. */
+export async function alone<T>(path: string, work: () => Promise<T>, isPatient: boolean): Promise<T | null>;
+export async function alone<T>(path: string, work: () => Promise<T>, isPatient = true): Promise<T | null> {
   const lock = `${path}.lock`;
   await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
   for (;;) {
@@ -111,8 +114,10 @@ export async function alone<T>(path: string, work: () => Promise<T>): Promise<T>
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (await held(lock)) await pause(200);
-      else await patiently(() => rm(lock, { force: true }));
+      if (await held(lock)) {
+        if (!isPatient) return null;
+        await pause(200);
+      } else await patiently(() => rm(lock, { force: true }));
     }
   }
   const beat = setInterval(() => void utimes(lock, new Date(), new Date()).catch(() => {}), 10_000);
@@ -163,7 +168,7 @@ async function compare({ folder, token, prefix = basename(resolve(folder)), stat
   const path = statePath ?? (await defaultStatePath(folder));
   const state = await readState(path, ownerOf(token));
   const unreadable: { path: string; reason: string }[] = [];
-  const project: Project = rules ? await readProject(folder, rules) : { files: await scanFolder(folder, (p, reason) => unreadable.push({ path: p, reason })), leftOut: [], unreadable: [], links: [], small: [], silent: [], used: new Set() };
+  const project: Project = rules ? await readProject(folder, rules) : { files: await scanFolder(folder, (p, reason) => unreadable.push({ path: p, reason })), leftOut: [], unreadable: [], links: [], small: [], silent: [], used: new Set(), symlinks: [], folders: [] };
   const { files } = project;
   for (const u of project.unreadable) unreadable.push(u);
   if (holdsFirst && Object.keys(state.files).length === 0 && isUndecided(project)) return { state, statePath: path, scanned: files.length, readable: [], unreadable: [], project, fresh: [], isHeld: true };

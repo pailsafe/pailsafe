@@ -1,5 +1,5 @@
 {
-  "description": "Keeps a short note of where each session got to, for the next one. Keeps copies of the folders you chose: when a session starts, and before a command that could delete or change their files.",
+  "description": "Notes what your project looks like before each request, so what an AI did can be undone. Keeps a short note of where each session got to, for the next one. Keeps copies of the folders you chose: when a session starts, and before a command that could delete or change their files.",
   "hooks": {
     "SessionStart": [
       {
@@ -11,8 +11,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
               "hook",
-              "notes",
-              "read"
+              "session"
             ],
             "timeout": 15,
             "statusMessage": "Looking for notes from the last session"
@@ -43,9 +42,9 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
               "hook",
-              "notes"
+              "session"
             ],
-            "async": true
+            "timeout": 15
           }
         ]
       }
@@ -59,8 +58,9 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
               "hook",
-              "notes"
-            ]
+              "session"
+            ],
+            "timeout": 15
           }
         ]
       }
@@ -74,8 +74,9 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs",
               "hook",
-              "notes"
-            ]
+              "session"
+            ],
+            "timeout": 15
           }
         ]
       }
@@ -92,7 +93,7 @@
               "hook"
             ],
             "timeout": 150,
-            "statusMessage": "Checking the copy in Pail"
+            "statusMessage": "Making sure this can be undone"
           }
         ]
       }

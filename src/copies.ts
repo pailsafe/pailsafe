@@ -5,7 +5,8 @@ import { realpath, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { Problem, protectedFolders, protectedPath, rulesPath, server, setProtected, uploadToken, type ProtectedFolder } from "./config";
-import { home, plural, size, utc } from "./files";
+import { home } from "./files";
+import { plural, size, utc } from "./look";
 import { toPosix } from "./folder";
 import { keep } from "./keep";
 import { sizeOf, type LeftOut, type Project } from "./project";
@@ -172,7 +173,7 @@ export async function protect(folder: string, name?: string, onProgress?: (line:
   const r = await save(path, name, onProgress, change);
   if (r.isHeld) return r;
   await changeProtected((all) => [...all.filter((p) => p.folder !== path), { folder: path, name: name ?? defaultName(path) }]);
-  return { ...r, text: `${r.text}\nFrom now on the Pail plugin in Claude Code saves what changes in it by itself: when a session starts, and before a command that could delete or change its files. Anywhere else, save it with: pailsafe save` };
+  return { ...r, text: `${r.text}\nFrom now on the Pail plugin for Claude Code and Codex saves what changes in it by itself: when a session starts, and before a command that could delete or change its files. Anywhere else, save it with: pailsafe save` };
 }
 
 export async function unprotect(folder: string) {

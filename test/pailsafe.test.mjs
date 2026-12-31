@@ -129,13 +129,14 @@ test("two saves of one folder at once send each file once", async () => {
   for (const d of [dir]) assert.equal((await run(["save", d])).code, 0);
 });
 
-test("as MCP tools it checks and saves copies, and nothing it offers can remove anything", async () => {
+test("as MCP tools it checks and saves copies, and only undo and sync say that they can change files here", async () => {
   const dir = await folder("Work", { "plan.txt": "the plan" });
   const ai = await mcp("test");
   try {
     const tools = await ai.tools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), ["check_copy", "connect", "download_file", "leave_note", "list_files", "open_file", "protect_folder", "read_notes", "save_copy", "save_file"]);
-    assert.ok(tools.every((t) => t.annotations.title && (t.annotations.readOnlyHint || t.annotations.destructiveHint === false)));
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["check_copy", "connect", "download_file", "leave_note", "list_changes", "list_files", "open_file", "protect_folder", "read_notes", "save_copy", "save_file", "search_files", "sync_folder", "undo_changes"]);
+    assert.ok(tools.every((t) => t.annotations.title));
+    assert.deepEqual(tools.filter((t) => !t.annotations.readOnlyHint && t.annotations.destructiveHint !== false).map((t) => t.name).sort(), ["sync_folder", "undo_changes"]);
     assert.match((await ai.use("check_copy", { folder: dir })).text, /isn't saved/);
     assert.match((await ai.use("save_copy", { folder: dir })).text, /Saved 1 file/);
     assert.match((await ai.use("check_copy", { folder: dir })).text, /are saved in Pail/);

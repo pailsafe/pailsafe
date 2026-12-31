@@ -17,17 +17,17 @@ import { createDepositClient } from "./upload";
 
 const WAIT_MS = 15 * 60 * 1000;
 
-/** Asks Pail whether the keys work, then keeps them. */
-export async function takeKeys(keys: Keys) {
+/** Asks Pail whether the keys work, then keeps them. `by`: the AI that asked. */
+export async function takeKeys(keys: Keys, by?: string) {
   if (keys.uploadToken) await createDepositClient({ baseUrl: server(), token: keys.uploadToken }).status();
   if (keys.folderKey) await createFolderClient({ baseUrl: server(), folderKey: keys.folderKey }).list();
-  await saveKeys(keys);
+  await saveKeys(keys, by);
 }
 
 const works = (key: Promise<unknown>) => key.then(() => true).catch(() => false);
 /** What this computer still has to ask for. Everything, if it has it all already and is asking again. */
-async function missing(): Promise<Need[]> {
-  const [backup, folder] = await Promise.all([works(uploadToken()), works(folderKey())]);
+async function missing(by: string): Promise<Need[]> {
+  const [backup, folder] = await Promise.all([works(uploadToken()), works(folderKey(by))]);
   return backup === folder ? ["backup", "folder"] : backup ? ["folder"] : ["backup"];
 }
 
@@ -44,7 +44,8 @@ async function openInBrowser(url: string) {
   if (process.env.BROWSER === "none") return;
   const direct = process.platform === "win32" || process.platform === "linux";
   if (!direct) await keep(pagePath(), `<!doctype html><meta charset="utf-8"><title>Pail</title><meta http-equiv="refresh" content="0;url=${escaped(url)}"><a href="${escaped(url)}">Connect to Pail</a>\n`);
-  const [command, ...args] = process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler", url] : [process.platform === "darwin" ? "open" : "xdg-open", direct ? url : pagePath()];
+  // By its full name: otherwise Windows looks in the current folder first, and a project can have a program by that name.
+  const [command, ...args] = process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", url] : [process.platform === "darwin" ? "open" : "xdg-open", direct ? url : pagePath()];
   // If there's no browser here, the address is in what the program says.
   spawn(command!, args, { detached: true, stdio: "ignore" })
     .on("error", () => {})
@@ -114,7 +115,7 @@ export async function startConnecting(by: string): Promise<Connecting> {
       answering = true;
       try {
         if (!sealed) throw new Problem("The connection was cancelled in the browser.");
-        await takeKeys(await openAnswer(sealed, pair));
+        await takeKeys(await openAnswer(sealed, pair), by);
         outcome = [200, "Connected", "You can close this tab and go back to your AI."];
         settle.resolve();
       } catch (err) {
@@ -154,7 +155,7 @@ export async function startConnecting(by: string): Promise<Connecting> {
 
   await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(0, "127.0.0.1", resolve));
   const { port } = listener.address() as AddressInfo;
-  const url = `${server()}/connect#${formatConnectRequest({ port, publicKey: pair.publicKey, state, computer: hostname(), by, needs: await missing() })}`;
+  const url = `${server()}/connect#${formatConnectRequest({ port, publicKey: pair.publicKey, state, computer: hostname(), by, needs: await missing(by), apart: by !== "pailsafe" })}`;
   current = mine = { url, done };
   await openInBrowser(url);
   return mine;

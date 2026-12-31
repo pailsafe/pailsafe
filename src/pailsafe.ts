@@ -18,6 +18,9 @@ import { hook } from "./hook";
 import { serve } from "./mcp";
 import { readNotes, turnNotes } from "./notes";
 import type { Change, Said } from "./rules";
+import { searchFiles } from "./searching";
+import { atLogin, runSync, startSync, stopSync, sync, syncNow, syncStatus } from "./syncing";
+import { changes, turnUndo, undo } from "./undo";
 import { createDepositClient, PailApiError } from "./upload";
 
 /** Filled in by the build, from package.json. */
@@ -29,12 +32,34 @@ const HELP = `pailsafe ${VERSION}: private storage for your AIs, and copies of y
   pailsafe connect            connect this computer to your Pail, in the browser
   pailsafe setup              the same with a code you paste (Pail, under Backups & agents)
 
+What AIs changed in a project on this computer (the plugin keeps this; no account needed):
+  pailsafe changes [name]     what each request changed, the last first; with a name, line by line
+  pailsafe undo [name]        put it back: the last request, or the one with this name
+  --since                     with a name: that one and everything after it
+  --only <path>               only this file or folder; can be given more than once
+  --anyway                    also files that somebody has changed since
+  --in <folder>               the project, if it isn't the folder you're in
+  pailsafe undo off           keep nothing for this, and delete what was kept; "on" to have it again
+
 Your AI folder, shared by you and your AIs:
   pailsafe files [name]       list it, or only paths with this in them
-  pailsafe open <path>        show a file; with --to <file>, save it on this computer
+  pailsafe open <path>        show a file; with --to <file>, save it on this computer (--replace: over what's there, which is kept beside it)
+  pailsafe search <words>     find words in the files, or in their names
   pailsafe put <file>         save a file or a whole folder there; --as <path> to name it, --replace to save over what's there
 
-Where your AIs got to in a project (the Claude Code plugin keeps this, for the next session):
+A folder that's the same on all your computers, such as notes, or instructions and skills for your AIs:
+  pailsafe sync <folder>      keep it the same as in your AI folder; run it on each computer
+                              --as <name> to call it something else there, "/" for the whole AI folder
+                              --join if there's one by that name already and they belong together
+                              --with-settings to also bring what programs run by themselves, such as hooks,
+                              from your other computers; without it you're told about those instead
+  pailsafe sync               show which folders are, and what's going on
+  pailsafe sync stop <folder> stop; the files stay here and in Pail
+  pailsafe sync at-login on   start by itself when you log in; "off" to stop that
+  --gone remove, --gone keep  with a folder, when a lot of its files have vanished and it asks
+  --once                      do it once and stop, for a server or a schedule of your own
+
+Where your AIs got to in a project (the plugin for Claude Code and Codex keeps this, for the next session):
   pailsafe notes [folder]     show it, for this folder or another
   pailsafe notes off          leave none, and delete those on this computer; "on" to have them again
 
@@ -42,7 +67,7 @@ Copies of folders on this computer:
   pailsafe save <folder>      save every file that's new or has changed
   pailsafe check <folder>     say whether everything is saved; sends nothing
                               exit code 0: all saved, 1: something isn't, 2: couldn't check
-  pailsafe protect [folder]   save it now, and let the Claude Code plugin keep it saved; no folder: list them
+  pailsafe protect [folder]   save it now, and let the plugin keep it saved; no folder: list them
   pailsafe unprotect <folder> stop doing that; what's in Pail stays
   --name <name>               what the folder is called in Pail (by default this computer's name and the full path)
 
@@ -87,15 +112,15 @@ Next: pailsafe save <folder>`);
 
 async function connect() {
   const { url, done } = await startConnecting("pailsafe");
-  stderr.write(`Approve the connection in your browser. If it didn't open, this is the address, for a browser on this computer:\n${url}\n\nIs your browser on another computer? Make a setup code there (https://pailsafe.com, under Backups & agents) and run: pailsafe setup\n`);
+  stderr.write(`Approve the connection in your browser, and leave this open until the page says Connected. If the page didn't open, this is the address, for a browser on this computer:\n${url}\n\nIs your browser on another computer? Make a setup code there (https://pailsafe.com, under Backups & agents) and run: pailsafe setup\n`);
   await done;
   console.log("Connected. Try: pailsafe files, or pailsafe save <folder>");
 }
 
 const folder = openFolder(() => "the pailsafe command");
 
-async function open(path: string, to?: string) {
-  if (to) return console.log(await folder.download(path, to));
+async function open(path: string, to?: string, replace?: boolean) {
+  if (to) return console.log(await folder.download(path, to, undefined, replace));
   if (!stdout.isTTY) return pipeline(await folder.bytes(path), stdout);
   const shown = await folder.show(path);
   if (!("text" in shown)) throw new Problem(`${shown.about} Use --to <file>.`);
@@ -107,7 +132,7 @@ async function main() {
   const { values, positionals, tokens } = parseArgs({
     allowPositionals: true,
     tokens: true,
-    options: { rebuildable: many, "leave-out": many, copy: many, forget: many, everywhere: { type: "boolean" }, name: { type: "string" }, to: { type: "string" }, as: { type: "string" }, replace: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
+    options: { rebuildable: many, "leave-out": many, copy: many, forget: many, everywhere: { type: "boolean" }, name: { type: "string" }, to: { type: "string" }, as: { type: "string" }, replace: { type: "boolean" }, since: { type: "boolean" }, only: many, anyway: { type: "boolean" }, in: { type: "string" }, join: { type: "boolean" }, "with-settings": { type: "boolean" }, gone: { type: "string" }, once: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
   });
   const [command, ...rest] = positionals;
   if (values.version) return console.log(VERSION);
@@ -130,17 +155,47 @@ async function main() {
     case "mcp":
       return serve(VERSION);
     case "hook":
-      await hook(rest);
+      await hook(rest, VERSION);
       // The copy may still be going, in a program of its own.
       return process.exit(0);
     case "notes":
       return console.log(await (first === "on" || first === "off" ? turnNotes(first === "on") : readNotes(first ?? ".")));
+    case "changes":
+      return console.log(await changes(values.in ?? ".", first));
+    case "undo":
+      if (first === "on" || first === "off") return console.log(await turnUndo(first === "on"));
+      return console.log(await undo(values.in ?? ".", { id: first, since: values.since, files: values.only, anyway: values.anyway }));
     case "files":
       return console.log(await folder.list({ name: first }));
     case "open":
-      return open(only("Which file?"), values.to);
+      return open(only("Which file?"), values.to, values.replace);
+    case "search":
+      if (rest.length === 0) throw new Problem('What should it look for? pailsafe search "opening hours"');
+      return console.log(await searchFiles(rest.map((w) => (/\s/.test(w) && rest.length > 1 ? `"${w}"` : w)).join(" "), { within: values.in }));
     case "put":
       return console.log(await folder.save({ file: only("Which file or folder?"), path: values.as, replace: values.replace }));
+    case "sync": {
+      const tell = (line: string) => stderr.write(`${line}\n`);
+      if (first === "run") return runSync(VERSION).then(() => process.exit(0));
+      if (first === "start") return void (await startSync(VERSION));
+      if (first === "at-login") {
+        if (rest[1] !== "on" && rest[1] !== "off") throw new Problem("pailsafe sync at-login on, or off");
+        return console.log(await atLogin(VERSION, rest[1] === "on"));
+      }
+      if (first === "stop") {
+        if (rest.length !== 2) throw new Problem('Which folder? pailsafe sync stop "folder"');
+        return console.log(await stopSync(rest[1]!));
+      }
+      if (rest.length > 1) throw new Problem("One folder at a time. If its name has spaces, put it in quotes.");
+      if (values.once) {
+        const { text, isAllDone } = await syncNow(tell, first, { as: values.as, join: values.join, gone: values.gone, settings: values["with-settings"] });
+        if (!isAllDone) process.exitCode = 1;
+        return console.log(text);
+      }
+      if (first) return console.log(await sync(VERSION, first, { as: values.as, join: values.join, gone: values.gone, settings: values["with-settings"] }, tell));
+      await startSync(VERSION);
+      return console.log(await syncStatus());
+    }
     case "rules":
       return console.log(await rules(first));
     case "unprotect":

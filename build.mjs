@@ -1,5 +1,5 @@
 // Builds dist/: the program as one file that needs only Node, and everything the
-// npm package and the MCP registry want with it. The Claude plugin gets the program too. The same source gives the same
+// npm package and the MCP registry want with it. The plugin for Claude Code and Codex gets the program too. The same source gives the same
 // file, byte for byte, on any computer, so anyone can check that the program they
 // were given is this code (README.md, "Check it yourself").
 //   node build.mjs [folder that should get the program and the licences too]
@@ -53,9 +53,14 @@ writeFileSync(join(dist, "pailsafe.mjs"), code);
 writeFileSync(join(dist, "licenses.txt"), notices);
 writeFileSync(join(here, "plugin", "pailsafe.mjs"), code);
 writeFileSync(join(here, "plugin", "licenses.txt"), notices);
+// What guard.mjs asks before every command, without loading the rest.
+const small = await build({ absWorkingDir: here, entryPoints: ["src/risk.ts"], write: false, format: "esm", target: "node22", charset: "utf8", banner: { js: "// Made from src/risk.ts by build.mjs." } });
+writeFileSync(join(here, "plugin", "hooks", "risk.mjs"), small.outputFiles[0].text);
 writeFileSync(join(here, "plugin", "LICENSE"), read(join(here, "LICENSE")));
-const plugin = JSON.parse(read(join(here, "plugin", ".claude-plugin", "plugin.json")));
-if (plugin.version !== pkg.version) throw new Error(`The plugin says it's ${plugin.version}, and this is ${pkg.version}`);
+for (const kind of [".claude-plugin", ".codex-plugin"]) {
+  const plugin = JSON.parse(read(join(here, "plugin", kind, "plugin.json")));
+  if (plugin.version !== pkg.version || plugin.description !== pkg.description) throw new Error(`${kind} says it's ${plugin.version}, "${plugin.description}", and this is ${pkg.version}, "${pkg.description}"`);
+}
 for (const f of ["README.md", "LICENSE", "skills"]) cpSync(join(here, f), join(dist, f), { recursive: true });
 
 // Everything is inside the one file, so the package asks npm for nothing else.
