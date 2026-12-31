@@ -498,5 +498,6 @@ test("sessions at the same time don't lose each other's notes, and a damaged rec
   for (const f of await readdir(dir)) if (f.endsWith(".json")) await writeFile(join(dir, f), "{ half");
   await session(desktop, "after", ["Go on"], "Went on.", { cwd });
   assert.match(given(await start(desktop, "later", { cwd })), /Went on\.[^]*Answer/);
-  assert.deepEqual((await readdir(dir)).filter((f) => f.endsWith(".tmp")), []);
+  // One can be there while a program that nobody waits for is writing. None stays.
+  await until("every file written and none left over", async () => !(await readdir(dir)).some((f) => f.endsWith(".tmp")));
 });
