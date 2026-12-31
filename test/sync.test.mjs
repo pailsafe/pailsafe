@@ -308,6 +308,33 @@ test("when an AI takes a lot away, it asks before anything is deleted here", asy
   same(await laptop.all(), {});
 });
 
+test("what an AI moves in Pail moves here too, unasked, and what was changed here meanwhile stays", async (t) => {
+  const { computer, inPail } = await world(t);
+  const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`drafts/${i}.md`, `This is ${i}`]));
+  const laptop = await computer("laptop", { ...many, "Readme.md": "read me", ".claude/skills/hello/SKILL.md": "Say hello." });
+  const desktop = await computer("desktop");
+  await laptop.once(laptop.notes);
+  await desktop.once(desktop.notes);
+  const move = async (from, to) => {
+    const r = await laptop.run(["move", from, to]);
+    assert.equal(r.code, 0, r.out);
+  };
+  await move("Notes/drafts", "Notes/plans/2027");
+  await move("Notes/Readme.md", "Notes/README.md");
+  await desktop.write("drafts/3.md", "This is 3, and more");
+  assert.doesNotMatch(await desktop.once(), /gone from Pail/);
+  const there = { ...Object.fromEntries(Object.entries(many).map(([p, x]) => [p.replace("drafts", "plans/2027"), x])), "README.md": "read me", ".claude/skills/hello/SKILL.md": "Say hello." };
+  same(await desktop.all(), { ...there, "drafts/3.md": "This is 3, and more" });
+  await laptop.once();
+  same(await laptop.all(), await desktop.all());
+  assert.match(await laptop.once(), /All the same/);
+  assert.equal(inPail()["Notes/README.md"], "read me");
+  // To where programs obey it, it isn't put on a computer unasked either.
+  await move("Notes/plans/2027/1.md", "Notes/.claude/skills/hello/more.md");
+  assert.match(await desktop.once(), /\.claude\/skills\/hello\/more\.md: .+ saved it, and your AIs would obey it/);
+  assert.equal(await desktop.read(".claude/skills/hello/more.md"), null);
+});
+
 test("a list from Pail that's late, or doesn't come, deletes nothing here", async (t) => {
   const { computer, pail, folder } = await world(t);
   const laptop = await computer("laptop", { "a.md": "a", "b.md": "b", "c.md": "c" });

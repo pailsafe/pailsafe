@@ -7,7 +7,7 @@
 //
 // Nothing here needs Node: Pail's web app sends files with the same code.
 
-import { createContentHasher, createEncryptStream, encryptBytes, encryptedSize, generateKey, sealJson, sealKeyTo } from "./crypto";
+import { createContentHasher, createEncryptStream, encryptBytes, encryptedSize, generateKey, openJson, sealJson, sealKeyTo } from "./crypto";
 
 export interface SignedRequest {
   url: string;
@@ -74,6 +74,20 @@ export interface ItemMeta {
   private?: true;
   /** There's nothing in the file. Pail keeps at least one byte, which isn't part of it. */
   empty?: true;
+}
+
+/**
+ * An item's details. Of one that was moved, whoever moved it only says what it's called
+ * now, where it is and who they are. What's in it is what it was before, whatever they
+ * wrote, and so is the rest if they wrote nonsense.
+ */
+export async function metaOf({ meta, movedMeta }: { meta: Uint8Array; movedMeta?: Uint8Array | null }, previewKey: Uint8Array): Promise<ItemMeta> {
+  const was = movedMeta ? await openJson<ItemMeta>(movedMeta, previewKey).catch(() => null) : null;
+  if (!was) return openJson<ItemMeta>(meta, previewKey);
+  const now = await openJson<ItemMeta | null>(meta, previewKey).catch(() => null);
+  if (typeof now?.path !== "string") return was;
+  const { by: _, ...same } = was;
+  return { ...same, name: now.name, path: now.path, ...(now.by === undefined ? {} : { by: now.by }) };
 }
 
 /**

@@ -1,9 +1,9 @@
 {
-  "description": "Notes what your project looks like before each request, so what an AI did can be undone. Keeps a short note of where each session got to, for the next one. Keeps copies of the folders you chose: when a session starts, and before a command that could delete or change their files.",
+  "description": "Gives your AI the rules you wrote for all of them. Notes what your project looks like before each request, so what an AI did can be undone. Keeps a short note of where each session got to, for the next one. Keeps copies of the folders you chose: when a session starts, and before a command that could delete or change their files.",
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|resume",
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
@@ -14,7 +14,7 @@
               "session"
             ],
             "timeout": 15,
-            "statusMessage": "Looking for notes from the last session"
+            "statusMessage": "Looking for your rules and the last notes"
           }
         ]
       },

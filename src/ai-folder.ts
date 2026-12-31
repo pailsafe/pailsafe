@@ -9,8 +9,9 @@
 //
 // Nothing here needs Node: Pail's web app makes connections with the same code.
 
-import { concat, createDecryptStream, openJson, sodium, unwrap, utf8, wrap } from "./crypto";
-import { BLANK_PNG, encryptFile, fetchPut, fromB64, PailApiError, nameOfAi, safeName, safePath, sendFiles, toB64, type ByteSource, type ItemMeta, type SignedRequest, type UploadPlan } from "./upload";
+import { openRules, type FolderFacts } from "./about";
+import { concat, createDecryptStream, sealJson, sodium, unwrap, utf8, wrap } from "./crypto";
+import { BLANK_PNG, encryptFile, fetchPut, fromB64, metaOf, PailApiError, nameOfAi, safeName, safePath, sendFiles, toB64, type ByteSource, type ItemMeta, type SignedRequest, type UploadPlan } from "./upload";
 
 // ── The connection ────────────────────────────────────────────────────────
 
@@ -39,6 +40,8 @@ export interface FolderFile {
   contentHash: string | null;
   /** This version says that the file was taken away. What it was is the version before. */
   removed: boolean;
+  /** With `removed`: it went on under another path. */
+  moved: boolean;
   /** Saved by itself, by a program that keeps a folder on one of its owner's computers the same as here (sync.ts). */
   auto: boolean;
   /** When it was last changed, going by the computer it came from. */
@@ -47,6 +50,10 @@ export interface FolderFile {
   /** Only its owner could read it where it was saved. */
   isPrivate: boolean;
   wrappedFileKey: Uint8Array;
+  wrappedPreviewKey: Uint8Array;
+  /** The rest of what's known about it, as whoever saved it sealed it, and before it was moved. */
+  meta: Uint8Array;
+  movedMeta: Uint8Array | null;
 }
 
 /** A file to save. `open` is read once, and has to give what `contentHash` was made from. */
@@ -74,6 +81,7 @@ export interface SaveOptions {
   auto?: boolean;
 }
 
+const nameIn = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** What's sent for something with nothing in it. */
 const ONE_BYTE = new Uint8Array(1);
 const once = (bytes: Uint8Array) => () => new Blob([bytes as BlobPart]).stream() as ReadableStream<Uint8Array>;
@@ -94,8 +102,12 @@ interface Listed {
   tier: "sealed" | "instant";
   byAgent: boolean;
   removed?: boolean;
+  moved?: boolean;
+  movedMeta?: string;
   auto?: boolean;
 }
+
+const sealedMeta = (i: Listed) => ({ meta: fromB64(i.meta), movedMeta: i.movedMeta ? fromB64(i.movedMeta) : null });
 
 /** Files as they came, still encrypted, for whoever opens the same ones again and again. A version never changes. */
 export interface Held {
@@ -168,7 +180,7 @@ export function createFolderClient(options: { baseUrl: string; fetch?: typeof fe
     const known = opened.get(item.id);
     if (known) return known;
     const previewKey = await unwrap(fromB64(item.wrappedPreviewKey), key, "preview-key");
-    const meta = await openJson<ItemMeta>(fromB64(item.meta), previewKey);
+    const meta = await metaOf(sealedMeta(item), previewKey);
     const at = new Date(meta.modifiedAt ?? NaN);
     const found = { path: safePath(meta.path) ?? safeName(meta.name), by: nameOfAi(meta.by), contentHash: meta.contentHash ?? null, isEmpty: meta.empty === true, isExecutable: meta.executable === true, isPrivate: meta.private === true, modifiedAt: Number.isNaN(at.getTime()) ? null : at };
     opened.set(item.id, found);
@@ -189,8 +201,11 @@ export function createFolderClient(options: { baseUrl: string; fetch?: typeof fe
       savedAt: new Date(item.archivedAt),
       archived: item.tier === "sealed",
       removed,
+      moved: item.moved === true,
       auto: item.auto === true,
       wrappedFileKey: fromB64(item.wrappedFileKey),
+      wrappedPreviewKey: fromB64(item.wrappedPreviewKey),
+      ...sealedMeta(item),
     };
   }
 
@@ -253,6 +268,18 @@ export function createFolderClient(options: { baseUrl: string; fetch?: typeof fe
       return files.sort(byAge);
     },
 
+    /** Where a connection is, what it may do, and its owner's rules. Only for a connection: its owner knows. */
+    async about(signal?: AbortSignal): Promise<FolderFacts> {
+      const { name, rules, rulesAt, ...facts } = await call<Omit<FolderFacts, "name" | "rules"> & { name: string; rules: string | null; rulesAt: string | null }>("/agents/me", undefined, signal);
+      const [itsName, text] = await Promise.all([
+        // One that doesn't open is no reason to say nothing.
+        unwrap(fromB64(name), key, "metadata").then((n) => new TextDecoder().decode(n), () => null),
+        // Rules that weren't encrypted with this folder's key, as rules, aren't its owner's.
+        rules ? openRules(fromB64(rules), key).catch(() => "") : "",
+      ]);
+      return { ...facts, name: itsName, rules: text ? { text, at: new Date(rulesAt!) } : null };
+    },
+
     /**
      * What came or went since the number a call before this gave as `next`, waiting up
      * to `wait` seconds for something. Without `since`, only the number: ask for it
@@ -285,12 +312,36 @@ export function createFolderClient(options: { baseUrl: string; fetch?: typeof fe
     /** Encrypts and saves a file as the newest version of its path. Its id. */
     save: (source: FolderSource, options: SaveOptions = {}) => put(source, options),
 
+    /**
+     * Gives files another path, all of them or none. `base`: the version that's at the new
+     * path, or null if there never was one. Nothing is sent again, whatever its size.
+     * `keepDays`: how long they take up room at both places.
+     */
+    async move(these: readonly { file: Pick<FolderFile, "id" | "path" | "wrappedPreviewKey" | "meta" | "movedMeta">; to: string; base: string | null }[], { by }: { by?: string } = {}) {
+      const moves = await Promise.all(
+        these.map(async ({ file, to, base }) => {
+          const previewKey = await unwrap(file.wrappedPreviewKey, key, "preview-key");
+          const { by: _, ...was } = await metaOf(file, previewKey);
+          const sealed = async (meta: Partial<ItemMeta>) => toB64(await sealJson({ ...meta, ...(by ? { by } : {}) }, previewKey));
+          return {
+            id: file.id,
+            series: await seriesIn(key, file.path),
+            gone: await sealed({ name: nameIn(file.path), path: file.path, type: was.type, kind: was.kind, modifiedAt: new Date().toISOString() }),
+            to: await seriesIn(key, to),
+            base,
+            meta: await sealed({ ...was, name: nameIn(to), path: to }),
+          };
+        }),
+      );
+      return call<{ keepDays: number }>("/uploads/instant/move", { libraryId, moves });
+    },
+
     /** Says that a file was taken away. What it was stays, as the version before, and saving it again brings it back. */
     remove: (path: string, { by, ...options }: SaveOptions & { by?: string } = {}) => put({ path, by, bytes: 0, contentHash: "", open: once(ONE_BYTE), modifiedAt: new Date() }, options, true),
   };
 
   async function put(source: FolderSource, { base, auto }: SaveOptions, removed = false) {
-    const name = source.path.split("/").pop()!;
+    const name = nameIn(source.path);
     const isEmpty = source.bytes === 0;
     const file = { originalBytes: isEmpty ? 1 : source.bytes, preview: BLANK_PNG, thumb: BLANK_PNG, open: isEmpty ? once(ONE_BYTE) : source.open, ...(isEmpty ? {} : { contentHash: source.contentHash }) };
     const meta: ItemMeta = {

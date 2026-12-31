@@ -18,6 +18,7 @@ import { hook } from "./hook";
 import { serve } from "./mcp";
 import { readNotes, turnNotes } from "./notes";
 import type { Change, Said } from "./rules";
+import { about, readRules } from "./own-rules";
 import { searchFiles } from "./searching";
 import { atLogin, runSync, startSync, stopSync, sync, syncNow, syncStatus } from "./syncing";
 import { changes, turnUndo, undo } from "./undo";
@@ -31,6 +32,8 @@ const HELP = `pailsafe ${VERSION}: private storage for your AIs, and copies of y
 
   pailsafe connect            connect this computer to your Pail, in the browser
   pailsafe setup              the same with a code you paste (Pail, under Backups & agents)
+  pailsafe about              which account and folder that is, who else uses it, and how it's kept safe
+  pailsafe my-rules           the rules you wrote in Pail for all of your AIs, as they get them
 
 What AIs changed in a project on this computer (the plugin keeps this; no account needed):
   pailsafe changes [name]     what each request changed, the last first; with a name, line by line
@@ -42,10 +45,11 @@ What AIs changed in a project on this computer (the plugin keeps this; no accoun
   pailsafe undo off           keep nothing for this, and delete what was kept; "on" to have it again
 
 Your AI folder, shared by you and your AIs:
-  pailsafe files [name]       list it, or only paths with this in them
+  pailsafe files [name]       list it, or only paths with this in them; --after 2026-12-30 for what's new since then
   pailsafe open <path>        show a file; with --to <file>, save it on this computer (--replace: over what's there, which is kept beside it)
   pailsafe search <words>     find words in the files, or in their names
   pailsafe put <file>         save a file or a whole folder there; --as <path> to name it, --replace to save over what's there
+  pailsafe move <from> <to>   move or rename a file or a folder there; with a / at the end, <to> is a folder to put it in
 
 A folder that's the same on all your computers, such as notes, or instructions and skills for your AIs:
   pailsafe sync <folder>      keep it the same as in your AI folder; run it on each computer
@@ -132,7 +136,7 @@ async function main() {
   const { values, positionals, tokens } = parseArgs({
     allowPositionals: true,
     tokens: true,
-    options: { rebuildable: many, "leave-out": many, copy: many, forget: many, everywhere: { type: "boolean" }, name: { type: "string" }, to: { type: "string" }, as: { type: "string" }, replace: { type: "boolean" }, since: { type: "boolean" }, only: many, anyway: { type: "boolean" }, in: { type: "string" }, join: { type: "boolean" }, "with-settings": { type: "boolean" }, gone: { type: "string" }, once: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
+    options: { rebuildable: many, "leave-out": many, copy: many, forget: many, everywhere: { type: "boolean" }, name: { type: "string" }, to: { type: "string" }, as: { type: "string" }, replace: { type: "boolean" }, since: { type: "boolean" }, after: { type: "string" }, only: many, anyway: { type: "boolean" }, in: { type: "string" }, join: { type: "boolean" }, "with-settings": { type: "boolean" }, gone: { type: "string" }, once: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } },
   });
   const [command, ...rest] = positionals;
   if (values.version) return console.log(VERSION);
@@ -166,8 +170,15 @@ async function main() {
       if (rest.length > 1) throw new Problem(`One name at a time, so nothing has been undone. For only some of its files: pailsafe undo ${first} --only "${rest[1]}"`);
       if (first === "on" || first === "off") return console.log(await turnUndo(first === "on"));
       return console.log(await undo(values.in ?? ".", { id: first, since: values.since, files: values.only, anyway: values.anyway }));
+    case "about":
+      return console.log(await about());
+    case "my-rules":
+      return console.log(await readRules());
     case "files":
-      return console.log(await folder.list({ name: first }));
+      return console.log(await folder.list({ name: first, since: values.after }));
+    case "move":
+      if (rest.length !== 2) throw new Problem("What, and where to? pailsafe move launch.md plans/");
+      return console.log(await folder.move([{ from: rest[0]!, to: rest[1]! }]));
     case "open":
       return open(only("Which file?"), values.to, values.replace);
     case "search":

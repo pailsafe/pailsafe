@@ -32,9 +32,47 @@ function anyFolders(list = "protected.json") {
   }
 }
 
+/** Whether there's an AI folder, which can have its owner's rules for their AIs. */
+function isConnected() {
+  try {
+    return Boolean(process.env.PAIL_FOLDER_KEY) || readdirSync(config).some((name) => name.startsWith("ai-folder-key"));
+  } catch {
+    return false;
+  }
+}
+
 const hasUndo = !isOff("undo") && existsSync(join(state, "undo-told"));
 const session = String(input.session_id ?? "").replace(/[^\w-]/g, "").slice(0, 64);
 const nowPath = join(state, "undo", "now", `${session}.json`);
+
+/** Tries for a moment: Windows refuses to replace or remove a file that another program is looking at. Gives why not, if it never worked. */
+function soon(work) {
+  for (const until = Date.now() + 400; ; ) {
+    try {
+      return void work();
+    } catch (err) {
+      if (Date.now() > until) return err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+}
+/**
+ * Says that something new was asked, between what others write there and not in the middle
+ * of it (`alone` in src/save.ts). They're done in a moment, and it goes ahead if they aren't.
+ * What a stopped program left there is cleared away by the next one.
+ */
+function sayNow(now) {
+  const lock = `${nowPath}.lock`;
+  const fresh = `${nowPath}.${process.pid}.tmp`;
+  const isMine = !soon(() => writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 }));
+  try {
+    writeFileSync(fresh, JSON.stringify({ ...now, last: statSync(nowPath, { throwIfNoEntry: false })?.mtimeMs }), { mode: 0o600 });
+    const refused = soon(() => renameSync(fresh, nowPath));
+    if (refused) throw refused;
+  } finally {
+    if (isMine) soon(() => rmSync(lock, { force: true }));
+  }
+}
 
 /** Which request is going on in this session. */
 function keyNow() {
@@ -114,17 +152,15 @@ if (what === "session" && input.agent_id) {
 } else if (what === "session") {
   if (ai === "codex" && input.hook_event_name === "UserPromptSubmit") answered();
   if (input.hook_event_name === "SessionStart") {
-    if (!isOff("undo") || !isOff("notes") || anyFolders("synced.json")) await program();
+    if (!isOff("undo") || !isOff("notes") || anyFolders("synced.json") || isConnected()) await program();
   } else if (hasUndo || !isOff("notes")) {
     let key;
     // From now on this is something else that was asked, also if a command comes before the program has begun.
     if (hasUndo && session && input.hook_event_name === "UserPromptSubmit") {
       try {
         mkdirSync(dirname(nowPath), { recursive: true, mode: 0o700 });
-        const last = statSync(nowPath, { throwIfNoEntry: false })?.mtimeMs;
         const fresh = randomBytes(6).toString("hex");
-        writeFileSync(`${nowPath}.${process.pid}.tmp`, JSON.stringify({ key: fresh, at: Date.now(), last, log: input.transcript_path ?? undefined }), { mode: 0o600 });
-        renameSync(`${nowPath}.${process.pid}.tmp`, nowPath);
+        sayNow({ key: fresh, at: Date.now(), log: input.transcript_path ?? undefined, prompt: String(input.prompt ?? "").slice(0, 400) });
         key = fresh;
       } catch {
         // The program does it, or says what's wrong.

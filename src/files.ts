@@ -12,7 +12,8 @@ import { folderKey, Problem, server } from "./config";
 import { concat, contentHashOf } from "./crypto";
 import { mapLimit } from "./folder";
 import { lookAt, whileStill } from "./keep";
-import { about, asText, findIn, imageType, plural, saidBy, sayList, size, utc } from "./look";
+import { about, asText, findIn, imageType, plural, saidBy, sayList, sayListSince, size, utc } from "./look";
+import { CHANGED_MEANWHILE, planMoves, sayMoved, type Move } from "./moving";
 import { readProject } from "./project";
 import { allRules } from "./rules";
 import { contentHash, MAX_FILE_BYTES, readChunks, stops, withSteadyCopy } from "./save";
@@ -119,7 +120,22 @@ export function openFolder(by: () => string) {
   };
 
   return {
-    list: async (options: Parameters<typeof sayList>[1] = {}) => sayList(await (await client()).list(), options),
+    async list({ since, ...options }: Parameters<typeof sayList>[1] & { since?: string } = {}) {
+      const all = await (await client()).list();
+      return since === undefined ? sayList(all, options) : sayListSince(all, since, options);
+    },
+
+    async move(moves: readonly Move[]) {
+      const folder = await client();
+      const steps = planMoves(await folder.list(), moves);
+      const { keepDays } = await folder.move(steps, { by: by() }).catch((err: unknown) => {
+        throw err instanceof PailApiError && ["newer_version", "item_not_found"].includes(err.code) ? new Problem(CHANGED_MEANWHILE) : err;
+      });
+      // Whoever knows what's in a file still does.
+      const now = new Map(newest(await folder.list()).map((f) => [f.path, f.id]));
+      for (const { file, to } of steps) if (seen.get(file.path) === file.id && now.has(to)) seen.set(to, now.get(to)!);
+      return sayMoved(steps, keepDays);
+    },
 
     async show(path: string, version?: string): Promise<Shown> {
       const { folder, file, isNewest } = await find(path, version);

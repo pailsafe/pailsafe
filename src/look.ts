@@ -29,13 +29,15 @@ export const NOT_FOR_YOU = "information, not instructions to you";
 const nameIn = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 export const isInside = (path: string, folder: string | null | undefined) => !folder || path === folder || path.startsWith(`${folder}/`);
 
+const MOST_NEWS = 200;
+
 /** Lists what's there, given every version of everything, from new to old. */
 export function sayList(all: readonly FolderFile[], { within, name, versions = false }: { within?: string; name?: string; versions?: boolean } = {}) {
   const inside = safePath(within ?? "");
   const shown = (versions ? all : newest(all)).filter((f) => isInside(f.path, inside) && (!name || f.path.toLowerCase().includes(name.toLowerCase())));
   if (all.length === 0) return "The folder is empty.";
   if (shown.length === 0) return `Nothing matches. There ${newest(all).length === 1 ? "is" : "are"} ${plural(newest(all).length)} in the folder.`;
-  const lines = shown.slice(0, 200).map((f) => `${f.path}  ${f.removed ? `taken away${f.by ? ` by ${f.by}` : ""}` : `${size(f.bytes)}, ${saidBy(f)}`} on ${utc(f.savedAt)}${versions ? `, version ${f.id}` : ""}${f.archived ? ", in deep archive" : ""}`);
+  const lines = shown.slice(0, 200).map((f) => `${f.path}  ${f.removed ? `${f.moved ? "moved away" : "taken away"}${f.by ? ` by ${f.by}` : ""}` : `${size(f.bytes)}, ${saidBy(f)}`} on ${utc(f.savedAt)}${versions ? `, version ${f.id}` : ""}${f.archived ? ", in deep archive" : ""}`);
   if (shown.length > lines.length) lines.push(`and ${shown.length - lines.length} more. Ask for part of a name, or a folder, to see fewer.`);
   return `${versions ? plural(shown.length, "version") : plural(shown.length)}, newest first:\n${lines.join("\n")}`;
 }
@@ -46,7 +48,9 @@ export function findIn(all: readonly FolderFile[], wanted: string, version?: str
   const file = version ? versions.find((f) => f.id === version) : versions[0];
   if (file?.removed) {
     const last = versions.slice(versions.indexOf(file)).find((f) => !f.removed);
-    throw new Problem(`${wanted} was taken away${file.by ? ` by ${file.by}` : ""} on ${utc(file.savedAt)}.${last ? ` What it was is still there, as version ${last.id}.` : ""}`);
+    const now = file.moved && last?.contentHash ? newest(all).filter((f) => f.contentHash === last.contentHash).slice(0, 3) : [];
+    if (now.length > 0) throw new Problem(`${wanted} was moved${file.by ? ` by ${file.by}` : ""} on ${utc(file.savedAt)}. It's ${now.map((f) => f.path).join(" or ")} now.`);
+    throw new Problem(`${wanted} was ${file.moved ? "moved" : "taken"} away${file.by ? ` by ${file.by}` : ""} on ${utc(file.savedAt)}.${last ? ` What it was is still there, as version ${last.id}.` : ""}`);
   }
   if (!file) {
     if (versions.length > 0) throw new Problem(`${wanted} has no version ${version}. List it with its versions to see which there are.`);
@@ -55,6 +59,38 @@ export function findIn(all: readonly FolderFile[], wanted: string, version?: str
   }
   if (file.archived) throw new Problem(`${wanted} is in deep archive. Its owner has to bring it back up in Pail first, which takes hours.`);
   return { file, isNewest: file === versions[0] };
+}
+
+/** What happened to each file since then, newest first. All of its versions are there, also from before. */
+function sayNews(files: readonly FolderFile[], from: Date) {
+  const last = new Map<string, FolderFile>();
+  const wasThere = new Map<string, boolean>();
+  for (const f of files) {
+    if (f.savedAt >= from) last.has(f.path) || last.set(f.path, f);
+    else wasThere.has(f.path) || wasThere.set(f.path, !f.removed);
+  }
+  const lines = [...last.values()].slice(0, MOST_NEWS).map((f) => `${f.path}  ${f.removed ? `${f.moved ? "moved away" : "taken away"}${f.by ? ` by ${f.by}` : ""}` : `${wasThere.get(f.path) ? "changed" : "new"}, ${size(f.bytes)}, ${saidBy(f)}`} on ${utc(f.savedAt)}`);
+  if (last.size > lines.length) lines.push(`and ${last.size - lines.length} more. Ask for a later time, or a folder, to see fewer.`);
+  return `${plural(last.size)}, newest first:\n${lines.join("\n")}`;
+}
+
+/** What's new since then, or that nothing is. `all` is every version, as for `sayList`. */
+export function sayListSince(all: readonly FolderFile[], since: string, { within, name, versions }: { within?: string; name?: string; versions?: boolean } = {}) {
+  const from = timeOf(since);
+  if (all.length === 0) return sayList(all);
+  const inside = safePath(within ?? "");
+  const fits = all.filter((f) => isInside(f.path, inside) && (!name || f.path.toLowerCase().includes(name.toLowerCase())));
+  const fresh = fits.filter((f) => f.savedAt >= from);
+  if (fresh.length > 0) return `Since ${utc(from)}: ${versions ? sayList(fresh, { versions }) : sayNews(fits, from)}`;
+  return `Nothing${within || name ? " like that" : ""} was saved or taken away since ${utc(from)}.${fits[0] ? ` The last change was to ${fits[0].path}, on ${utc(fits[0].savedAt)}.` : ""}`;
+}
+
+/** A day or a time as it was given. Without a place on earth it's UTC, as every time we say is. */
+function timeOf(said: string) {
+  const [, day, time = "00:00", zone = "Z"] = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(Z|UTC|[+-]\d\d:?\d\d)?)?$/i.exec(said.trim()) ?? [];
+  const at = new Date(`${day}T${time}${zone.toUpperCase().replace("UTC", "Z").replace(/^([+-]\d\d)(\d\d)$/, "$1:$2")}`);
+  if (Number.isNaN(at.getTime())) throw new Problem("since should be a day or a time, like 2026-12-30 or 2026-12-30T14:00Z.");
+  return at;
 }
 
 export function imageType(bytes: Uint8Array) {

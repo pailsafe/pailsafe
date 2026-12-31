@@ -12,6 +12,7 @@ notes work on your computer without an account. The rest is free up to 5 GB, no 
 - **Share files between AIs.** Start in Claude Code, [go on in Codex](https://pailsafe.com/agents/share-files-between-agents) or on
   another computer. Any AI you connect can find, open and save files in your AI folder. None of them can delete one, and saving over
   a file keeps the earlier version for 30 days.
+- **Say it once.** Write how you want things done in Pail, and Claude Code and Codex start with it. Other AIs can look it up, and none can change it.
 - **Keep a folder the same on every computer.** Your notes, or the instructions and skills your AIs use.
 - **Keep a backup your AI can't delete.** AI coding agents run with your permissions, so they can delete anything you can, including
   a backup on the same computer. Copies in Pail can only be added from here. Getting them back takes you, signed in.
@@ -91,14 +92,32 @@ npx pailsafe files                    # what's there, who saved it and when
 npx pailsafe search opening hours     # find words in the files, or in their names
 npx pailsafe open plans/launch.md     # show it; --to <file> saves it on this computer
 npx pailsafe put report.pdf           # save a file there, or a whole folder
+npx pailsafe move drafts/ archive/    # move or rename a file or a folder there
+npx pailsafe files --after 2026-12-30 # what's new since then
+npx pailsafe about                    # which account and folder this is, who else uses it, how it's kept safe
 ```
 
-As tools: `list_files`, `search_files`, `open_file`, `download_file`, `save_file`. An AI that hasn't opened the newest version of a
+As tools: `list_files`, `search_files`, `open_file`, `download_file`, `save_file`, `move_files`, `about_pail`. An AI that hasn't opened the newest version of a
 file is stopped before it saves over it, so two of them don't undo each other's work. Searching happens on your computer, because
 Pail can't read the files.
 
 When you connect an AI you choose what it gets: this folder or one of its own, and whether it may save there or only read. What's
 for one AI on a computer is kept apart from the others there. They all run as you, though, so one that goes looking could find it.
+
+Moving sends nothing again, whatever the size. It never replaces a file that's there, and all of the moves happen or none. For 30
+days a file is at its old place too, among what was taken away, so a move can be undone in Pail.
+
+## Your rules
+
+Write them in Pail, under Backups & agents: how you like your answers, what to ask you first, which words you never use.
+
+```sh
+npx pailsafe my-rules                 # them, the way your AIs get them
+```
+
+As a tool: `read_rules`. With the plugin, each session in Claude Code and Codex starts with them, also after the conversation was
+emptied or summed up. Other AIs are told that they're there. They're encrypted with your AI folder's key, and only you can change
+them, signed in: an AI's key can read them and nothing more. An AI follows them the way it follows you in a chat, which is mostly.
 
 ## The same folder on every computer
 
@@ -200,7 +219,7 @@ Backups & agents. Both are kept in `~/.config/pail`.
 Only to pailsafe.com and the storage addresses it hands out:
 
 - each file, encrypted with a key of its own, and its size
-- its name, folder and date, and which AI saved it, encrypted
+- its name, folder and date, and which AI saved or moved it, encrypted
 - both keys to a copy, sealed to your public key, which is part of the key for copies. This program never has the secret half.
 - both keys to a file in the AI folder, encrypted with the folder's key. Pail's server never gets that one.
 - with the plugin, the notes on your sessions, as files in your AI folder, encrypted the same way

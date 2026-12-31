@@ -33,7 +33,7 @@ export async function standIn() {
   const folderKey = newFolder();
   const owner = sodium.crypto_box_keypair();
   /** `calls`: everything that was asked. `refuse`: an answer for all of it. `onUpload`: runs just before an upload is let through, and gets what it's of, and `onSaved` once it's in. `onList`: runs before everything is listed, and can refuse. `resets`: how many times it says to list everything again. */
-  const pail = { calls: [], refuse: null, onUpload: null, onSaved: null, onList: null, resets: 0, uploads: new Map(), changes: 0, waiting: new Set() };
+  const pail = { calls: [], refuse: null, onUpload: null, onSaved: null, onMove: null, onList: null, resets: 0, uploads: new Map(), changes: 0, waiting: new Set() };
   /** The folder changed: what these are gets its next number, and whoever waits for one hears of it. */
   pail.changed = (...uploads) => {
     pail.changes++;
@@ -101,6 +101,32 @@ export async function standIn() {
         pail.changed(...sent.itemIds.map((id) => pail.uploads.get(id)));
         await pail.onSaved?.();
         return reply(200, { items: sent.itemIds.length, originalBytes: 0 });
+      case "/api/v1/uploads/instant/move": {
+        assert.equal(sent.libraryId, mine.id);
+        if (!mine.mayAdd) return reply(403, { error: "agent_may_not_add", message: "This connection can look and open files, but not add any" });
+        await pail.onMove?.();
+        if (sent.moves.some((m) => isBehind(m.series, m.id) || isBehind(m.to, m.base))) return reply(409, { error: "newer_version", message: "Somebody saved a newer version" });
+        const made = sent.moves.flatMap((m) => {
+          const u = pail.uploads.get(m.id);
+          return [{ ...u.item, auto: false, series: m.series, meta: m.gone, removed: true, moved: true }, { ...u.item, auto: false, series: m.to, meta: m.meta, movedMeta: u.item.movedMeta ?? u.item.meta }].map((item) => {
+            const id = randomBytes(6).toString("hex");
+            pail.uploads.set(id, { ...u, item, folder: mine.id, byAgent: true });
+            return id;
+          });
+        });
+        complete(made);
+        pail.changed(...made.map((id) => pail.uploads.get(id)));
+        return reply(200, { keepDays: 30 });
+      }
+      case "/api/v1/agents/me": {
+        const { key, mayAdd } = mine;
+        const seal = (text, context) => {
+          const nonce = sodium.randombytes_buf(24);
+          return b64(Buffer.concat([Buffer.from([1]), nonce, sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(text, `pail:${context}`, null, nonce, key)]));
+        };
+        const rules = pail.rules && seal(pail.rules, pail.rulesAre ?? "ai-rules");
+        return reply(200, { account: "do…e@example.com", name: seal("AI folder", "metadata"), keepDays: 30, online: false, me: { name: "Laptop", mayAdd, since: "2026-12-30T10:00:00Z" }, others: [{ name: "Codex", mayAdd: false }], room: { leftBytes: 5 * 1024 ** 3 }, rules: rules ?? null, rulesAt: rules ? "2026-12-31T10:00:00Z" : null });
+      }
       case "/api/v1/items":
         assert.equal(searchParams.get("libraryId"), mine.id);
         if (await pail.onList?.()) return reply(503, { error: "unavailable", message: "Try again later" });

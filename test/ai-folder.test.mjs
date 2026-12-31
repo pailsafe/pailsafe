@@ -9,10 +9,10 @@ import { PART, standIn } from "./stand-in.mjs";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
 
-let pail, run, folder, mcp, openInFolder, keys, work, close;
+let pail, run, folder, mcp, openInFolder, newFolder, keys, work, env, close;
 let claude, codex;
 before(async () => {
-  ({ pail, run, folder, mcp, openInFolder, keys, work, close } = await standIn());
+  ({ pail, run, folder, mcp, openInFolder, newFolder, keys, work, env, close } = await standIn());
 });
 after(async () => {
   claude?.close();
@@ -168,11 +168,6 @@ test("the commands do the same", async () => {
   assert.equal(await readFile(join(work, "again.txt"), "utf8"), "changed");
 });
 
-test("it asks Pail for nothing that lists elsewhere, changes or deletes", () => {
-  const folderCalls = [...new Set(pail.calls.filter((c) => c.includes("/v1/")))].sort();
-  assert.deepEqual(folderCalls, ["GET /api/v1/items", "POST /api/v1/items/originals", "POST /api/v1/uploads/instant", "POST /api/v1/uploads/instant/:id/parts", "POST /api/v1/uploads/instant/complete"]);
-});
-
 test("a whole folder goes in at once, and again only what isn't there", async () => {
   const dir = await folder("my-drive", { "a.md": "a", "deep/er/b.png": PNG, "c.txt": "c" });
   const first = await run(["put", dir, "--as", "moved/drive"]);
@@ -216,4 +211,93 @@ test("an AI that was cut off is told so", async () => {
   pail.refuse = { status: 401, error: "agent_unknown", message: "This agent's key doesn't work any more." };
   assert.match((await claude.use("list_files")).text, /doesn't work any more/);
   pail.refuse = null;
+});
+
+test("files and folders get another path, all of them or none, and never one that's taken", async () => {
+  const own = { env: { ...env, PAIL_FOLDER_KEY: newFolder() } };
+  const ai = await mcp("claude-code", own);
+  const save = (path, text = path) => ai.use("save_file", { path, text });
+  const move = (...moves) => ai.use("move_files", { moves: moves.map(([from, to]) => ({ from, to })) });
+  const paths = async () => (await ai.use("list_files")).text.split("\n").slice(1).map((l) => l.split("  ")[0]).sort();
+  for (const p of ["launch.md", "drafts/a.md", "drafts/deep/b.md", "plans/old.md", "Readme.md"]) await save(p);
+  const sentBefore = pail.uploads.size;
+
+  const one = await move(["launch.md", "plans/launch 2027.md"]);
+  assert.equal(one.failed, false, one.text);
+  assert.match(one.text, /^Moved 1 file\.\nlaunch\.md is now plans\/launch 2027\.md\nTo undo it, move it back\. Until 30 days from now it takes up room at both places\.$/);
+  assert.match((await move(["drafts", "archive/2026"], ["Readme.md", "plans/"], ["plans/old.md", "/"])).text, /^Moved 4 files\.\ndrafts\/a\.md is now archive\/2026\/a\.md\ndrafts\/deep\/b\.md is now archive\/2026\/deep\/b\.md\nReadme\.md is now plans\/Readme\.md\nplans\/old\.md is now old\.md\n/);
+  const now = ["archive/2026/a.md", "archive/2026/deep/b.md", "old.md", "plans/Readme.md", "plans/launch 2027.md"];
+  assert.deepEqual(await paths(), now);
+  assert.equal((await ai.use("open_file", { path: "archive/2026/deep/b.md" })).content[1].text, "drafts/deep/b.md");
+  assert.equal(pail.uploads.size, sentBefore + 10);
+  // Whoever goes by the old name hears where it is.
+  assert.match((await ai.use("open_file", { path: "launch.md" })).text, /^launch\.md was moved by Claude Code on .* UTC\. It's plans\/launch 2027\.md now\.$/);
+  // It wrote them, so it doesn't have to open them again to go on.
+  assert.equal((await save("plans/launch 2027.md", "Next")).failed, false);
+
+  for (const [moves, why] of [
+    [[["nothing.md", "x.md"]], /There's no nothing\.md in the folder, so nothing is moved\.$/],
+    [[["elsewhere/README.md", "x.md"]], /Did you mean plans\/Readme\.md\?/],
+    [[["old.md", "plans/readme.md"]], /plans\/Readme\.md is there already, so nothing is moved\./],
+    [[["old.md", "plans"]], /plans is a folder, so nothing is moved\. To put old\.md in it, say plans\/ with a \/ at the end\./],
+    [[["old.md", "plans/Readme.md/old.md"]], /plans\/Readme\.md is a file, so nothing can go into it/],
+    [[["archive", "archive/older"]], /archive can't go into itself/],
+    [[["old.md", "old.md"]], /old\.md is there already/],
+    [[["old.md", "a.md"], ["old.md", "b.md"]], /old\.md can only go to one place/],
+    [[["old.md", "x.md"], ["plans/Readme.md", "X.md"]], /x\.md is there already by then, so nothing is moved/],
+    [[["old.md", "plans/Readme.md"], ["plans/Readme.md", "z.md"]], /plans\/Readme\.md is being moved away itself, so nothing is moved\. Move that one first/],
+    [[["old.md", ""]], /Where should old\.md go\?/],
+    [[["", "x.md"]], /What should be moved\?/],
+    // The first one would be fine.
+    [[["old.md", "new.md"], ["nothing.md", "x.md"]], /so nothing is moved/],
+  ]) {
+    const r = await move(...moves);
+    assert.ok(r.failed, JSON.stringify(moves));
+    assert.match(r.text, why);
+    assert.deepEqual(await paths(), now);
+  }
+  // Only other capitals is another name too.
+  assert.equal((await move(["plans/Readme.md", "plans/README.md"])).failed, false);
+  // And back over the one that said it was gone.
+  assert.equal((await move(["plans/launch 2027.md", "launch.md"])).failed, false);
+  assert.equal((await ai.use("open_file", { path: "launch.md" })).content[1].text, "Next");
+
+  // Somebody saves it in between.
+  const other = await mcp("codex-mcp-client", own);
+  await other.use("open_file", { path: "old.md" });
+  pail.onMove = async () => ((pail.onMove = null), void (await other.use("save_file", { path: "old.md", text: "from Codex" })));
+  const late = await move(["old.md", "new.md"]);
+  assert.ok(late.failed);
+  assert.match(late.text, /Somebody changed one of these at this very moment, so nothing is moved/);
+
+  // At the command line it's the same.
+  const cli = (args) => run(args, "", own);
+  assert.match((await cli(["move", "old.md", "kept/"])).out, /old\.md is now kept\/old\.md/);
+  assert.match((await cli(["move", "old.md"])).out, /What, and where to\?/);
+  other.close();
+  ai.close();
+});
+
+test("a list of what's new since a day says what was added, changed, moved and taken away", async () => {
+  const key = newFolder();
+  const ai = await mcp("claude-code", { env: { ...env, PAIL_FOLDER_KEY: key } });
+  await ai.use("save_file", { path: "a.md", text: "a" });
+  for (const u of pail.uploads.values()) if (u.done && Date.parse(u.at) > Date.now() - 60_000 && u.folder === key.split(".")[2]) u.at = "2026-01-01T00:00:00.000Z";
+  assert.match((await ai.use("list_files", { since: "2026-02-01" })).text, /^Nothing was saved or taken away since 2026-02-01 00:00 UTC\. The last change was to a\.md/);
+  await ai.use("save_file", { path: "a.md", text: "a2" });
+  await ai.use("save_file", { path: "b.md", text: "b" });
+  await ai.use("move_files", { moves: [{ from: "b.md", to: "c.md" }] });
+  const { text } = await ai.use("list_files", { since: "2026-02-01" });
+  assert.match(text, /^Since 2026-02-01 00:00 UTC: 3 files, newest first:/);
+  assert.match(text, /^a\.md {2}changed, 2 bytes/m);
+  assert.match(text, /^b\.md {2}moved away by Claude Code/m);
+  assert.match(text, /^c\.md {2}new, 1 bytes/m);
+  assert.match((await ai.use("list_files", { since: "yesterday" })).text, /since should be a day or a time/);
+  ai.close();
+});
+
+// Last, so it has seen all of the others.
+test("it asks Pail for nothing that lists elsewhere, changes or deletes", () => {
+  const folderCalls = [...new Set(pail.calls.filter((c) => c.includes("/v1/")))].sort();
+  assert.deepEqual(folderCalls, ["GET /api/v1/agents/me", "GET /api/v1/items", "POST /api/v1/items/originals", "POST /api/v1/uploads/instant", "POST /api/v1/uploads/instant/:id/parts", "POST /api/v1/uploads/instant/complete", "POST /api/v1/uploads/instant/move"]);
 });

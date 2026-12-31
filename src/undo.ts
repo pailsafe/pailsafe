@@ -367,6 +367,8 @@ interface Now {
   /** When this was asked, or was over. */
   at?: number;
   log?: string;
+  /** How what was asked begins, until that's noted with the rest: a command can be quicker than the program that's told all of it. */
+  prompt?: string;
   /** When the AI last began something in what was asked before this or, once it's over, in this. Until then it's when this file was last touched: guard.mjs does that each time. */
   last?: number;
 }
@@ -380,6 +382,17 @@ const readNow = async (session: string): Promise<Now | null> => {
     return null;
   }
 };
+/**
+ * Writes what follows from what's going on in a session, or nothing for null, with nobody
+ * in between: a message that was waiting is sent the moment an answer is there, and the
+ * program that says that one is over mustn't do so over the next. guard.mjs waits its turn too.
+ */
+const changeNow = (session: string, next: (now: Now | null) => Now | null | Promise<Now | null>) =>
+  alone(nowPath(session), async () => {
+    const now = await next(await readNow(session));
+    if (now) await keep(nowPath(session), JSON.stringify(now));
+    return now;
+  });
 /** When the last step before `until` was done that's in a session's own record, or 0. Whatever isn't as expected in there is passed over: it's theirs, and can change. */
 async function lastInLog(path: string | undefined, until: number) {
   const file = path ? await open(path).catch(() => null) : null;
@@ -454,7 +467,7 @@ const newId = (taken: Iterable<string>) => {
 };
 const idsIn = (j: Journal) => j.turns.flatMap((t) => [t.id, ...t.checks.map((c) => c.id)]);
 
-const askedIn = (input: UndoInput) => {
+const askedIn = (input: Pick<UndoInput, "prompt">) => {
   const text = plain(input.prompt ?? "", 160).replace(/\s+/g, " ");
   // In a tag of its own, like <task-notification>, it's the program telling itself something.
   return !text || /^<[a-z]+(-[a-z]+)+[\s>]/.test(text) ? undefined : text;
@@ -469,16 +482,25 @@ const folderOf = async (cwd: string) => {
 async function begin(input: UndoInput, ai: string, now: Now): Promise<Now> {
   const session = sessionOf(input);
   const folder = await folderOf(input.cwd ?? ".");
-  const asked = askedIn(input);
-  const isOnlyNamed = await withKept(folder, async (k) => {
+  const asked = askedIn(input) ?? askedIn(now);
+  const log = input.transcript_path ?? now.log;
+  let ready: Now = { key: now.key, folder, isReady: true, ...(log ? { log } : {}), ...(now.last ? { last: now.last } : {}), ...(now.at ? { at: now.at } : {}) };
+  await withKept(folder, async (k) => {
+    // It took its turn. By now this can be over, or something else was asked: that has to stay as it is.
+    const isStill = (n: Now | null) => n?.key === now.key && !n.isOver;
     const known = k.journal.turns.find((t) => t.key === now.key && t.session === session);
     if (known) {
       if (asked && !known.asked) {
         known.asked = asked;
         await saveJournal(k);
       }
-      return isNamedOnly(k.journal);
-    }
+    } else if (isStill(await readNow(session))) await note(k);
+    if (isNamedOnly(k.journal)) ready = { ...ready, isNamedOnly: true };
+    await changeNow(session, (n) => (isStill(n) ? ready : null));
+  });
+  return ready;
+
+  async function note(k: Kept) {
     const at = new Date().toISOString();
     const [{ id: before }, head] = await Promise.all([look(k), headOf(folder)]);
     await closeStale(k, before);
@@ -486,13 +508,7 @@ async function begin(input: UndoInput, ai: string, now: Now): Promise<Now> {
     for (const t of k.journal.turns) if (t.session === session && t.after === undefined) await finish(k, t, before, head, true);
     k.journal.turns.push({ id: newId(idsIn(k.journal)), key: now.key, session, ai, at, asked, before, checks: [], outside: {}, ...(head ? { head: [head] as [string] } : {}) });
     await saveJournal(k);
-    return isNamedOnly(k.journal);
-  });
-  const log = input.transcript_path ?? now.log;
-  const ready: Now = { key: now.key, folder, isReady: true, ...(isOnlyNamed ? { isNamedOnly: true } : {}), ...(log ? { log } : {}), ...(now.last ? { last: now.last } : {}), ...(now.at ? { at: now.at } : {}) };
-  // Something else may have been asked in the meantime.
-  if ((await readNow(session))?.key === now.key) await keep(nowPath(session), JSON.stringify(ready));
-  return ready;
+  }
 }
 
 async function finish(k: Kept, t: Turn, after: string, head?: string, isCut = false) {
@@ -581,19 +597,19 @@ export async function undoAtPrompt(input: UndoInput, ai: string) {
     turn.asked = askedIn(input);
     await saveJournal(k);
   });
-  const next: Now = { key: newId([]), at: Date.now(), last: await touchedAt(session), log: now?.log };
-  await keep(nowPath(session), JSON.stringify(next));
-  await begin(input, ai, next);
+  const next = await changeNow(session, async (n) => ({ key: newId([]), at: Date.now(), last: await touchedAt(session), log: n?.log }));
+  await begin(input, ai, next!);
 }
 
 /** The answer is there, or the session is closed before it was: then somebody stopped it, and what came after that can be theirs. */
 export async function undoAtEnd(input: UndoInput) {
   const session = sessionOf(input);
-  const now = session ? await readNow(session) : null;
-  // The next request has begun, and that finishes this one.
-  if (!now || now.isOver || (input.undo_key && input.undo_key !== now.key)) return;
-  await keep(nowPath(session), JSON.stringify({ ...now, isOver: true, at: Date.now(), last: await touchedAt(session) }));
-  if (!now.folder || !(await undoIsOn())) return;
+  if (!session || !(await readNow(session))) return;
+  const now = await changeNow(session, async (n) =>
+    // Or the next request has begun, and that finishes this one.
+    !n || n.isOver || (input.undo_key && input.undo_key !== n.key) ? null : { ...n, prompt: undefined, isOver: true, at: Date.now(), last: await touchedAt(session) },
+  );
+  if (!now?.folder || !(await undoIsOn())) return;
   await withKept(now.folder, async (k) => {
     const open = k.journal.turns.filter((t) => t.session === session && t.after === undefined);
     if (open.length === 0) return;
@@ -651,10 +667,11 @@ export async function undoBefore(input: UndoInput, ai: string): Promise<{ ask: s
   let now = await readNow(session);
   // Nothing was noted for what's going on now: something started it other than a person, or the plugin was only just put in.
   if (!now || now.isOver) {
-    now = { key: newId([]), at: Date.now(), last: now?.last, log: now?.log };
-    await keep(nowPath(session), JSON.stringify(now));
+    const fresh = await changeNow(session, (n) => (n && !n.isOver ? null : { key: newId([]), at: Date.now(), last: n?.last, log: n?.log }));
     // guard.mjs had nothing to put this step with.
-    await appendFile(didPath({ session, key: now.key }), `${JSON.stringify(paths.length > 0 ? paths : 1)}\n`, { mode: 0o600 }).catch(() => {});
+    if (fresh) await appendFile(didPath({ session, key: fresh.key }), `${JSON.stringify(paths.length > 0 ? paths : 1)}\n`, { mode: 0o600 }).catch(() => {});
+    now = fresh ?? (await readNow(session));
+    if (!now) return;
   }
   if (!now.isReady || !now.folder) now = await begin(input, ai, now);
   const folder = now.folder!;

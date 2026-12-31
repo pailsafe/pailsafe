@@ -1,7 +1,7 @@
 {
   "name": "pailsafe",
   "displayName": "Pail",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Undo, session notes, a shared folder and undeletable backups for Claude Code, Codex and other AIs",
   "author": {
     "name": "Pail",

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { appendFile, chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -413,6 +413,31 @@ test("a message that was waiting and comes right after an answer is a request of
   assert.equal(await readFile(join(dir, "a.md"), "utf8"), "a2");
 });
 
+test("what says that a request is over never does so over the next one", async () => {
+  const dir = await folder("between", { "a.md": "a" });
+  const now = join(work, "state/pail/undo/now/between.json");
+  const say = (hook_event_name, more) => run(["hook", "session"], JSON.stringify({ session_id: "between", cwd: dir, hook_event_name, ...more }));
+  await mkdir(join(work, "state/pail/undo/now"), { recursive: true });
+  for (const [event, more] of [["Stop", { last_assistant_message: "Done." }], ["UserPromptSubmit", { prompt: "The first" }]]) {
+    await writeFile(now, JSON.stringify({ key: "first", at: Date.now(), prompt: "The first" }));
+    // The next one is asked while that program is about to write.
+    await writeFile(`${now}.lock`, String(process.pid));
+    const late = say(event, { ...more, undo_key: "first" });
+    await new Promise((r) => setTimeout(r, 1_500));
+    await writeFile(now, JSON.stringify({ key: "second", at: Date.now(), prompt: "The second" }));
+    await rm(`${now}.lock`);
+    assert.equal((await late).code, 0);
+    const { key, isOver, isReady, prompt } = await nowOf("between");
+    assert.deepEqual({ key, isOver, isReady, prompt }, { key: "second", isOver: undefined, isReady: undefined, prompt: "The second" });
+  }
+  // guard.mjs waits its turn as well, and doesn't wait for ever.
+  await writeFile(`${now}.lock`, String(process.pid));
+  await event("between", dir, { hook_event_name: "UserPromptSubmit", prompt: "The third" });
+  assert.equal((await nowOf("between")).prompt, "The third");
+  await rm(`${now}.lock`);
+  await until(async () => (await nowOf("between")).isReady);
+});
+
 test("a step of the next request doesn't make the person's work the AI's", async () => {
   const dir = await folder("next", { "a.md": "a", "b.md": "b" });
   const log = join(work, "next.jsonl");
@@ -539,6 +564,30 @@ test("a command that comes before Pail has noted what was asked is part of the s
   await late("two", "Change a");
   assert.equal((await nowOf("unnoted")).isOver, true);
   assert.deepEqual((await journalOf(dir)).turns.filter((t) => !t.undoes).map((t) => t.asked), ["Change both", "Change a"]);
+
+  // What guard.mjs was told is enough to say what was asked, however late the program is.
+  await writeFile(now, JSON.stringify({ key: "three", at: Date.now(), prompt: "Change b\nand nothing else" }));
+  await edit("b.txt", "b3");
+  await event("unnoted", dir, { hook_event_name: "Stop", last_assistant_message: "Done." });
+  await until(async () => (await nowOf("unnoted"))?.isOver && !(await journalOf(dir)).turns.some((t) => !t.after));
+  assert.equal((await journalOf(dir)).turns.at(-1).asked, "Change b and nothing else");
+  assert.equal((await nowOf("unnoted")).prompt, undefined);
+
+  // Or it was over while that program waited for its turn, whether or not anything was changed.
+  const { key } = (await journalOf(dir)).turns.at(-1);
+  const kept = join(work, "state/pail/undo", (await readdir(join(work, "state/pail/undo"), { recursive: true })).find((f) => /journal\.json$/.test(f) && JSON.parse(readFileSync(join(work, "state/pail/undo", f), "utf8")).folder.endsWith("unnoted")));
+  for (const [which, turns] of [[key, 4], ["nothing", 4]]) {
+    await writeFile(now, JSON.stringify({ key: which, at: Date.now() }));
+    await writeFile(`${kept}.lock`, String(process.pid));
+    const waiting = late(which, "Change a");
+    await new Promise((r) => setTimeout(r, 1_500));
+    await writeFile(now, JSON.stringify({ key: which, at: Date.now(), isOver: true }));
+    await rm(`${kept}.lock`);
+    assert.equal((await waiting).code, 0);
+    assert.equal((await nowOf("unnoted")).isOver, true);
+    const all = (await journalOf(dir)).turns;
+    assert.deepEqual([all.length, all.filter((t) => !t.after).length], [turns, 0]);
+  }
 });
 
 test("undoing one session's request leaves another's work alone, if both were busy at once", async () => {

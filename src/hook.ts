@@ -25,6 +25,7 @@ import { save, type Saved } from "./copies";
 import { keep, kept, pause } from "./keep";
 import { pickUp, sendWhenQuiet, writeDown, type SessionInput } from "./notes";
 import { nextStep, risk, type Asked } from "./risk";
+import { rulesUnasked } from "./own-rules";
 import { beingSaved, defaultStatePath, lastSaved } from "./save";
 import type { Shell } from "./shell";
 import { threatened, type Uncopied } from "./threat";
@@ -66,6 +67,9 @@ const RECENT_MS = 10 * 60 * 1000;
 const PATIENCE_MS = Number(process.env.PAIL_HOOK_PATIENCE_MS ?? 100_000);
 /** How long a command that only might matter is held up. Most copies are made in less. */
 const MOMENT_MS = Math.min(5_000, PATIENCE_MS);
+
+/** What a session can be given at its start. Claude Code puts anything over 10,000 characters in a file, which its AI may not open. */
+const MOST_CONTEXT = 9_800;
 
 const say = (output: object) => new Promise<void>((done) => process.stdout.write(`${JSON.stringify(output)}\n`, () => done()));
 
@@ -307,9 +311,15 @@ export async function hook([what, whose, name]: string[], version: string) {
   if (what === "session") {
     // A session does without its notes rather than being told about an error every time.
     if (event !== "SessionStart") return void (await Promise.all([withUndo(event === "UserPromptSubmit" ? undoAtPrompt(input, ai) : undoAtEnd(input)), writeDown(input, ai).catch(() => {})]));
-    const [said, about, asks] = await Promise.all([pickUp(input, ai).catch(() => null), withUndo(aboutUndo()), syncAsks().catch(() => undefined), startSync(version).catch(() => false)]);
-    if (!said && !about && !asks) return;
-    return say({ ...said, systemMessage: [[said?.systemMessage, about].filter(Boolean).join(" "), asks].filter(Boolean).join("\n") || undefined });
+    // A conversation that was emptied or summed up has lost its owner's rules, and knows the rest.
+    const isSame = ["clear", "compact"].includes(input.source ?? "");
+    const [rules, said, about, asks] = await Promise.all([rulesUnasked(ai), ...(isSame ? [] : [pickUp(input, ai).catch(() => null), withUndo(aboutUndo()), syncAsks().catch(() => undefined), startSync(version).catch(() => false)] as const)]);
+    const systemMessage = [[said?.systemMessage, about].filter(Boolean).join(" "), asks].filter(Boolean).join("\n") || undefined;
+    const notes = said?.hookSpecificOutput?.additionalContext;
+    const room = MOST_CONTEXT - (rules?.length ?? 0);
+    const context = [rules, notes && notes.length > room ? `${notes.slice(0, room)}…\n\nThe read_notes tool shows all of it.` : notes].filter(Boolean).join("\n\n---\n\n");
+    if (!systemMessage && !context) return;
+    return say({ systemMessage, ...(context ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } } : {}) });
   }
   // On another computer, which has files of its own.
   if (input.tool_target_is_remote) return;

@@ -12,6 +12,7 @@ For Claude Code and Codex. Say "undo that", carry on where the last session stop
 - **An AI folder.** Files you and all of your AIs share. Start something in Claude Code and go on with it in Codex or on
   another computer, or put a file there yourself for them to use. Any AI you connect can find, search, open and save files there.
   None of them can delete one, and saving over a file keeps the earlier version for 30 days.
+- **Your rules.** Write once, in Pail, how you want things done. Every session starts with it, and no AI can change it.
 - **The same folder on every computer.** Your notes, or the instructions and skills your AIs use, kept the same through your AI folder.
 - **Copies of your folders.** Backups that nothing on your computer can delete, change or read, an AI included. Choose a
   folder once, and what changed in it is saved before the AI runs a command that could delete or change its files.
@@ -48,7 +49,10 @@ own computer, and in Codex on the command line and in its desktop app.
 ## What it runs
 
 - `pailsafe.mjs mcp`: the tools `list_changes`, `undo_changes`, `list_files`, `search_files`, `open_file`, `download_file`,
-  `save_file`, `read_notes`, `leave_note`, `sync_folder`, `check_copy`, `save_copy`, `protect_folder` and `connect`.
+  `save_file`, `move_files`, `read_rules`, `read_notes`, `leave_note`, `sync_folder`, `check_copy`, `save_copy`, `protect_folder`,
+  `about_pail` and `connect`.
+- `hooks/guard.mjs`, for your rules: when a session starts, and after a conversation was emptied or summed up. If you've connected
+  Pail, it asks for the rules you wrote there and gives them to the AI. They're kept in `~/.local/state/pail` for when you're offline.
 - `hooks/guard.mjs`, for undo: when you send a message, before each shell command and file edit, and after each answer. It keeps
   what the project's files looked like, for 14 days and on this computer only. You're told when your first session starts, and
   nothing is kept before that. To keep nothing, and delete what was kept: `npx pailsafe undo off`.
