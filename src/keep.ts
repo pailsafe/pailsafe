@@ -1,7 +1,8 @@
 // Small files this program keeps for itself, which several copies of it may use at the same moment.
 
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { chmod, link, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -41,13 +42,36 @@ export async function lookAt(path: string) {
 /**
  * Replaces or takes away a file, as long as it's still what it was when somebody looked.
  * A program that has it open can keep this waiting for seconds, and save it in that
- * time, so it's looked at again before every try.
+ * time, so it's looked at again before every try. That program lets go of it right after
+ * saving, which can be between a look and a try. So the file has a second name meanwhile:
+ * whatever was saved at the last moment is still there by that, and goes back.
  */
-export const whileStill = <T>(path: string, was: string, work: () => Promise<T>, changed: () => Error): Promise<T> =>
-  patiently(async () => {
-    if ((await lookAt(path)) !== was) throw changed();
-    return work();
-  });
+export async function whileStill<T>(path: string, was: string, work: () => Promise<T>, changed: () => Error): Promise<T> {
+  if ((await lookAt(path)) !== was) throw changed();
+  const second = join(dirname(path), `.pail-${createHash("sha256").update(basename(path)).digest("hex").slice(0, 12)}.tmp`);
+  const isFile = was.includes(":");
+  // From the last time, if the file was still in use when that gave up.
+  if (isFile) await rm(second, { force: true }).catch(() => {});
+  // Not every disk can do this. Then it's only looked at.
+  const hasSecond = isFile && (await link(path, second).then(() => true, () => false));
+  const isStill = (stamp: string) => (hasSecond ? withoutChange(stamp) === withoutChange(was) : stamp === was);
+  try {
+    const done = await patiently(async () => {
+      if (!isStill(await lookAt(path))) throw changed();
+      return work();
+    });
+    const last = hasSecond ? await lookAt(second) : was;
+    if (last.includes(":") && !isStill(last)) {
+      await patiently(() => rename(second, path));
+      throw changed();
+    }
+    return done;
+  } finally {
+    if (hasSecond) await rm(second, { force: true }).catch(() => {});
+  }
+}
+/** A stamp without the time that also changes when a file gets another name. */
+const withoutChange = (stamp: string) => stamp.replace(/:[^:]*$/, "");
 
 /** Replaces the file in one go, so nobody ever reads half of it. Only its owner can read it. With `flush` it's also there after the power goes. */
 export async function keep(path: string, text: string, flush = false) {

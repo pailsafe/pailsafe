@@ -7274,7 +7274,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile as readFile2, rm as rm3 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { hostname, release } from "node:os";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // node_modules/libsodium-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs
 async function A(A3 = {}) {
@@ -11266,9 +11266,9 @@ function createFolderClient(options) {
       (all2) => all2.get(id),
       (err) => ids.size > 1 && err instanceof PailApiError ? void 0 : Promise.reject(err)
     );
-    const link = found ?? (await linksTo([id])).get(id);
-    if (!link) throw new Error("It's no longer in Pail");
-    return link;
+    const link2 = found ?? (await linksTo([id])).get(id);
+    if (!link2) throw new Error("It's no longer in Pail");
+    return link2;
   }
   const reserve = inBundles((items) => call("/uploads/instant", { libraryId, items }).then((r2) => r2.items));
   const complete = inBundles(async (these) => {
@@ -11381,11 +11381,12 @@ function newest(files) {
 // src/config.ts
 import { open, rm as rm2 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join as join2 } from "node:path";
 
 // src/keep.ts
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { chmod, link, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 var pause2 = (ms) => new Promise((resolve11) => setTimeout(resolve11, ms));
 var IN_USE = ["EPERM", "EACCES", "EBUSY"];
 async function patiently(work) {
@@ -11410,10 +11411,31 @@ async function lookAt(path) {
     return isAbsent(err) ? "nothing" : "other";
   }
 }
-var whileStill = (path, was, work, changed) => patiently(async () => {
+async function whileStill(path, was, work, changed) {
   if (await lookAt(path) !== was) throw changed();
-  return work();
-});
+  const second = join(dirname(path), `.pail-${createHash("sha256").update(basename(path)).digest("hex").slice(0, 12)}.tmp`);
+  const isFile = was.includes(":");
+  if (isFile) await rm(second, { force: true }).catch(() => {
+  });
+  const hasSecond = isFile && await link(path, second).then(() => true, () => false);
+  const isStill = (stamp) => hasSecond ? withoutChange(stamp) === withoutChange(was) : stamp === was;
+  try {
+    const done = await patiently(async () => {
+      if (!isStill(await lookAt(path))) throw changed();
+      return work();
+    });
+    const last2 = hasSecond ? await lookAt(second) : was;
+    if (last2.includes(":") && !isStill(last2)) {
+      await patiently(() => rename(second, path));
+      throw changed();
+    }
+    return done;
+  } finally {
+    if (hasSecond) await rm(second, { force: true }).catch(() => {
+    });
+  }
+}
+var withoutChange = (stamp) => stamp.replace(/:[^:]*$/, "");
 async function keep(path, text3, flush = false) {
   const fresh2 = `${path}.${process.pid}.tmp`;
   await mkdir(dirname(path), { recursive: true, mode: 448 });
@@ -11513,15 +11535,15 @@ and ${total - found.length} more. Add a word to see fewer.` : ""}${left}`;
 }
 
 // src/config.ts
-var configDir = () => process.env.PAIL_CONFIG_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pail");
-var uploadTokenPath = () => join(configDir(), "upload-token");
+var configDir = () => process.env.PAIL_CONFIG_DIR ?? join2(process.env.XDG_CONFIG_HOME ?? join2(homedir(), ".config"), "pail");
+var uploadTokenPath = () => join2(configDir(), "upload-token");
 var folderKeyPath = (ai = "") => {
   const name = ai.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
-  return join(configDir(), `ai-folder-key${name && `-of-${name}`}`);
+  return join2(configDir(), `ai-folder-key${name && `-of-${name}`}`);
 };
-var stateDir = () => join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pail");
-var protectedPath = () => join(configDir(), "protected.json");
-var rulesPath = () => join(configDir(), "rules.json");
+var stateDir = () => join2(process.env.XDG_STATE_HOME ?? join2(homedir(), ".local", "state"), "pail");
+var protectedPath = () => join2(configDir(), "protected.json");
+var rulesPath = () => join2(configDir(), "rules.json");
 var server = () => (process.env.PAIL_SERVER ?? "https://pailsafe.com").replace(/\/$/, "");
 var NOT_CONNECTED = "This computer isn't connected to Pail yet. Use the connect tool, or run: npx pailsafe connect";
 var read = async (path) => (await kept(path) ?? "").trim();
@@ -11597,14 +11619,14 @@ async function missing(by) {
   const [backup, folder2] = await Promise.all([works(uploadToken()), works(folderKey(by))]);
   return backup === folder2 ? ["backup", "folder"] : backup ? ["folder"] : ["backup"];
 }
-var pagePath = () => join2(configDir(), "connect.html");
+var pagePath = () => join3(configDir(), "connect.html");
 var escaped = (s2) => s2.replace(/[&<>"]/g, (c2) => `&#${c2.charCodeAt(0)};`);
 async function openInBrowser(url2) {
   if (process.env.BROWSER === "none") return;
   const direct = process.platform === "win32" || process.platform === "linux";
   if (!direct) await keep(pagePath(), `<!doctype html><meta charset="utf-8"><title>Pail</title><meta http-equiv="refresh" content="0;url=${escaped(url2)}"><a href="${escaped(url2)}">Connect to Pail</a>
 `);
-  const [command, ...args] = process.platform === "win32" ? [join2(process.env.SystemRoot ?? "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", url2] : [process.platform === "darwin" ? "open" : "xdg-open", direct ? url2 : pagePath()];
+  const [command, ...args] = process.platform === "win32" ? [join3(process.env.SystemRoot ?? "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", url2] : [process.platform === "darwin" ? "open" : "xdg-open", direct ? url2 : pagePath()];
   spawn(command, args, { detached: true, stdio: "ignore" }).on("error", () => {
   }).unref();
 }
@@ -11705,16 +11727,16 @@ import { randomBytes as randomBytes2 } from "node:crypto";
 import { constants as constants2, createWriteStream as createWriteStream2 } from "node:fs";
 import { copyFile as copyFile2, lstat as lstat4, rename as rename3, rm as rm5, stat as stat4 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { basename as basename4, dirname as dirname4, join as join8, resolve as resolve5 } from "node:path";
+import { basename as basename5, dirname as dirname4, join as join9, resolve as resolve5 } from "node:path";
 import { Readable as Readable2 } from "node:stream";
 import { pipeline as pipeline2 } from "node:stream/promises";
 
 // src/folder.ts
 import { readdir, realpath, stat } from "node:fs/promises";
-import { basename, join as join3, relative, resolve, sep } from "node:path";
+import { basename as basename2, join as join4, relative, resolve, sep } from "node:path";
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", ".hg", ".svn", "node_modules", ".trash", ".Trash", ".Trashes", "@eaDir", ".Spotlight-V100", ".fseventsd", "$RECYCLE.BIN"]);
 var SKIP_FILES = /* @__PURE__ */ new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
-var skipFile = (rel) => SKIP_FILES.has(basename(rel)) || /^\.obsidian\/workspace(-mobile)?\.json$/.test(rel) || /~$|\.(tmp|swp|part|crdownload)$/i.test(rel);
+var skipFile = (rel) => SKIP_FILES.has(basename2(rel)) || /^\.obsidian\/workspace(-mobile)?\.json$/.test(rel) || /~$|\.(tmp|swp|part|crdownload)$/i.test(rel);
 var toPosix = (p2) => p2.split(sep).join("/");
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length);
@@ -11737,12 +11759,12 @@ async function scanFolder(dir, onUnreadable) {
     const info = await stat(path).catch(() => null);
     if (!info) return;
     if (info.isDirectory()) {
-      if (path !== root && SKIP_DIRS.has(basename(path))) return;
+      if (path !== root && SKIP_DIRS.has(basename2(path))) return;
       try {
         const real2 = await realpath(path);
         if (visited.has(real2)) return;
         visited.add(real2);
-        for (const entry of (await readdir(path)).sort()) await visit2(join3(path, entry));
+        for (const entry of (await readdir(path)).sort()) await visit2(join4(path, entry));
       } catch (err) {
         if (!onUnreadable) throw err;
         onUnreadable(toPosix(relative(root, path)) || ".", err instanceof Error ? err.message : String(err));
@@ -11758,18 +11780,18 @@ async function scanFolder(dir, onUnreadable) {
 
 // src/project.ts
 import { lstat as lstat3, readdir as readdir2, readlink, realpath as realpath3, stat as stat2 } from "node:fs/promises";
-import { basename as basename2, dirname as dirname2, join as join6, relative as relative3, resolve as resolve3 } from "node:path";
+import { basename as basename3, dirname as dirname2, join as join7, relative as relative3, resolve as resolve3 } from "node:path";
 
 // src/git.ts
 import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
-import { isAbsolute, join as join4 } from "node:path";
+import { isAbsolute, join as join5 } from "node:path";
 var program;
 var findGit = () => program ??= (async () => {
   if (process.platform !== "win32") return "git";
   for (const dir of (process.env.PATH ?? process.env.Path ?? "").split(";").map((d2) => d2.replace(/^"|"$/g, ""))) {
     if (!isAbsolute(dir)) continue;
-    const at2 = join4(dir, "git.exe");
+    const at2 = join5(dir, "git.exe");
     if (await access(at2).then(() => true, () => false)) return at2;
   }
   return "";
@@ -11803,7 +11825,7 @@ async function git(folder2, args, { timeout = 5e3, maxBuffer = 4 * 1024 * 1024, 
 // src/rules.ts
 import { lstat as lstat2, open as open2, realpath as realpath2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { isAbsolute as isAbsolute2, join as join5, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join6, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 var isCaseBlind = process.platform === "win32" || process.platform === "darwin";
 var flags = isCaseBlind ? "i" : "";
 var slashed = (path) => path.split(sep2).join("/");
@@ -11912,7 +11934,7 @@ function wantedInside(rules2, root, { path, real: real2 }, byName) {
 }
 var TAG = "Signature: 8a477f597d28d172789f06886806bc55";
 async function isTagged(folder2) {
-  const at2 = join5(folder2, "CACHEDIR.TAG");
+  const at2 = join6(folder2, "CACHEDIR.TAG");
   if (!(await lstat2(at2).catch(() => null))?.isFile()) return false;
   const file2 = await open2(at2).catch(() => null);
   try {
@@ -11947,7 +11969,7 @@ async function askGit(folder2) {
 }
 async function isInRepository(folder2) {
   for (let at2 = folder2; ; at2 = dirname2(at2)) {
-    if (await lstat3(join6(at2, ".git")).catch(() => null)) return true;
+    if (await lstat3(join7(at2, ".git")).catch(() => null)) return true;
     if (dirname2(at2) === at2) return false;
   }
 }
@@ -11988,10 +12010,10 @@ async function readProject(dir, rules2, { exact = false, most = Infinity } = {})
     return answer3;
   };
   const askAhead = async (folder2) => {
-    if (!SKIP_DIRS.has(basename2(folder2)) && await lstat3(join6(folder2, ".git")).catch(() => null)) await ask(folder2);
+    if (!SKIP_DIRS.has(basename3(folder2)) && await lstat3(join7(folder2, ".git")).catch(() => null)) await ask(folder2);
   };
   const shown = (path) => toPosix(relative3(root, path)) || ".";
-  const home2 = (path) => join6(realRoot, relative3(root, path));
+  const home2 = (path) => join7(realRoot, relative3(root, path));
   const leave = (basket2, { path, isFolder }, why, isIgnored = false, always = false) => void basket2.leftOut.push({ path: shown(path), absolute: path, isFolder, why, always, isIgnored });
   const take = async (path, real2, info, way, basket2, isLink2 = false) => {
     if (!info.isDirectory()) {
@@ -12017,21 +12039,21 @@ async function readProject(dir, rules2, { exact = false, most = Infinity } = {})
           silent.push({ path, trouble });
         }
       }
-      for (const e of entries) if (e.isDirectory()) void askAhead(join6(real2, e.name));
+      for (const e of entries) if (e.isDirectory()) void askAhead(join7(real2, e.name));
     }
     const inside4 = isLink2 ? { ...way, tops: [...way.tops, real2] } : way;
     for (const e of entries) {
       if (++met > most) throw new TooMany();
       if (exact && e.isSymbolicLink()) {
-        const to = await readlink(join6(path, e.name)).catch(() => null);
-        if (to !== null && way.how !== "out") symlinks.push({ path: shown(join6(path, e.name)), to });
+        const to = await readlink(join7(path, e.name)).catch(() => null);
+        if (to !== null && way.how !== "out") symlinks.push({ path: shown(join7(path, e.name)), to });
         continue;
       }
-      await visit2(join6(path, e.name), real2, inside4, basket2);
+      await visit2(join7(path, e.name), real2, inside4, basket2);
     }
   };
   const visit2 = async (path, realParent, way, basket2) => {
-    const name = basename2(path);
+    const name = basename3(path);
     let info;
     try {
       info = await stat2(path);
@@ -12043,7 +12065,7 @@ async function readProject(dir, rules2, { exact = false, most = Infinity } = {})
     }
     const isFolder = info.isDirectory();
     if (!isFolder && !(info.isFile() && (info.size > 0 || exact))) return;
-    const own2 = join6(realParent, name);
+    const own2 = join7(realParent, name);
     const real2 = isFolder ? await realpath3(path).catch(() => own2) : own2;
     const spot = { path: home2(path), real: real2, isFolder };
     const isLink2 = real2 !== own2;
@@ -12122,7 +12144,7 @@ async function sizeOf(path) {
     const real2 = await realpath3(at2).catch(() => at2);
     if (seen.has(real2)) continue;
     seen.add(real2);
-    for (const name of await readdir2(at2).catch(() => [])) waiting2.push(join6(at2, name));
+    for (const name of await readdir2(at2).catch(() => [])) waiting2.push(join7(at2, name));
   }
   return total;
 }
@@ -12131,7 +12153,7 @@ async function sizeOf(path) {
 import { constants, createReadStream, createWriteStream } from "node:fs";
 import { copyFile, mkdir as mkdir2, mkdtemp, readFile as readFile3, rename as rename2, rm as rm4, stat as stat3, statfs, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename as basename3, dirname as dirname3, join as join7, resolve as resolve4 } from "node:path";
+import { basename as basename4, dirname as dirname3, join as join8, resolve as resolve4 } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 var MAX_FILE_BYTES = 1024 ** 4;
@@ -12143,11 +12165,11 @@ async function contentHash(path) {
 }
 var ROOM_TO_LEAVE = 1024 ** 3;
 async function withSteadyCopy(path, use) {
-  const dir = await mkdtemp(join7(tmpdir(), "pailsafe-"));
+  const dir = await mkdtemp(join8(tmpdir(), "pailsafe-"));
   try {
     const { bavail, bsize } = await statfs(dir);
     if (bavail * bsize < (await stat3(path)).size + ROOM_TO_LEAVE) throw new Error("it's being written to, and there isn't enough free disk space to copy it first");
-    const copy = join7(dir, "copy");
+    const copy = join8(dir, "copy");
     for (let attempt = 1; attempt <= 4; attempt++) {
       await pipeline(createReadStream(path), createWriteStream(copy, { mode: 384 }));
       const hash2 = await contentHash(copy);
@@ -12162,7 +12184,7 @@ async function withSteadyCopy(path, use) {
 async function defaultStatePath(folder2) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(resolve4(folder2)));
   const id = [...new Uint8Array(digest).slice(0, 8)].map((b2) => b2.toString(16).padStart(2, "0")).join("");
-  return join7(stateDir(), `deposit-${id}.json`);
+  return join8(stateDir(), `deposit-${id}.json`);
 }
 async function readState(path, owner) {
   const raw = JSON.parse(await kept(path) ?? "{}");
@@ -12230,7 +12252,7 @@ async function lastSaved({ folder: folder2, token, statePath: statePath2 }) {
 }
 var isUndecided = (project) => project.leftOut.some((l2) => l2.why === "undecided");
 var beingSaved = async (folder2) => beingChanged(await defaultStatePath(folder2));
-async function compare({ folder: folder2, token, prefix = basename3(resolve4(folder2)), statePath: statePath2, rules: rules2, holdsFirst }) {
+async function compare({ folder: folder2, token, prefix = basename4(resolve4(folder2)), statePath: statePath2, rules: rules2, holdsFirst }) {
   const info = await stat3(folder2).catch(() => null);
   if (!info) throw new Error(`There's no folder at ${resolve4(folder2)}`);
   if (!info.isDirectory()) throw new Error(`${resolve4(folder2)} is a file. Give the folder it's in.`);
@@ -12292,7 +12314,7 @@ async function sendChanged(options) {
           thumb: BLANK_PNG,
           fingerprint: "",
           contentHash: hash2,
-          meta: { name: basename3(file2.path), path: file2.name, type: "application/octet-stream", kind: "other", modifiedAt: file2.modifiedAt.toISOString() }
+          meta: { name: basename4(file2.path), path: file2.name, type: "application/octet-stream", kind: "other", modifiedAt: file2.modifiedAt.toISOString() }
         })
       )
     );
@@ -12338,7 +12360,7 @@ async function sendChanged(options) {
 var MAX_TEXT = 6e4;
 var MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 var MAX_LOOK_BYTES = 8 * 1024 * 1024;
-var home = (path) => path === "~" || /^~[\\/]/.test(path) ? join8(homedir3(), path.slice(1)) : path;
+var home = (path) => path === "~" || /^~[\\/]/.test(path) ? join9(homedir3(), path.slice(1)) : path;
 function localName(name) {
   if (process.platform !== "win32") return name;
   const plain2 = name.replace(/[<>:"|?*\\/\u0000-\u001f]/g, "_").replace(/[. ]+$/, "") || "_";
@@ -12438,15 +12460,15 @@ ${some2(failed)}`] : [],
     async download(path, to, version2, replace = false) {
       const { folder: folder2, file: file2, isNewest } = await find2(path, version2);
       let target = resolve5(home(to));
-      if ((await stat4(target).catch(() => null))?.isDirectory()) target = join8(target, localName(basename4(file2.path)));
-      else if (localName(basename4(target)) !== basename4(target)) throw new Problem(`Windows can't have a file called ${basename4(target)}. Choose another name.`);
+      if ((await stat4(target).catch(() => null))?.isDirectory()) target = join9(target, localName(basename5(file2.path)));
+      else if (localName(basename5(target)) !== basename5(target)) throw new Problem(`Windows can't have a file called ${basename5(target)}. Choose another name.`);
       const there = await lstat4(target).catch(() => null);
       if (there && !(replace && there.isFile())) throw new Problem(`There's already something at ${target}. Choose another name.`);
       if (!(await stat4(dirname4(target)).catch(() => null))?.isDirectory()) throw new Problem(`There's no folder ${dirname4(target)}.`);
       const was = there ? await lookAt(target) : "nothing";
       let beside;
       const stream = await folder2.open(file2);
-      const into = there ? join8(dirname4(target), `.${randomBytes2(6).toString("hex")}.pail.tmp`) : target;
+      const into = there ? join9(dirname4(target), `.${randomBytes2(6).toString("hex")}.pail.tmp`) : target;
       try {
         await pipeline2(Readable2.fromWeb(stream), createWriteStream2(into, { flags: "wx", ...there ? { mode: there.mode & 511 } : {} }));
         if (there && await contentHash(target) !== await contentHash(into)) {
@@ -12467,7 +12489,7 @@ ${some2(failed)}`] : [],
     async save({ path, text: text3, file: file2, replace = false }) {
       if (text3 === void 0 === (file2 === void 0)) throw new Problem("Give either the text to save or a file on this computer, not both.");
       const local = file2 === void 0 ? null : resolve5(home(file2));
-      const target = safePath(path ?? (local ? basename4(local) : ""));
+      const target = safePath(path ?? (local ? basename5(local) : ""));
       if (!target) throw new Problem("What should it be called? Give a path, like plans/launch.md");
       const info = local ? await stat4(local).catch(() => null) : null;
       if (local && info?.isDirectory()) return saveAll(local, target, replace);
@@ -12631,20 +12653,20 @@ async function unprotect(folder2) {
 
 // src/hook.ts
 import { spawn as spawn4 } from "node:child_process";
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { readdir as readdir7, realpath as realpath9, rm as rm11, stat as stat10, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir9 } from "node:os";
-import { basename as basename9, dirname as dirname10, isAbsolute as isAbsolute6, join as join14, relative as relative7, resolve as resolve10 } from "node:path";
+import { basename as basename10, dirname as dirname10, isAbsolute as isAbsolute6, join as join15, relative as relative7, resolve as resolve10 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { runInNewContext } from "node:vm";
 
 // src/notes.ts
 import { spawn as spawn2 } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
 import { readdir as readdir3, realpath as realpath5, rm as rm6, stat as stat6 } from "node:fs/promises";
 import { homedir as homedir4, hostname as hostname3 } from "node:os";
-import { basename as basename5, dirname as dirname5, isAbsolute as isAbsolute3, join as join9, relative as relative4, resolve as resolve7, sep as sep3 } from "node:path";
+import { basename as basename6, dirname as dirname5, isAbsolute as isAbsolute3, join as join10, relative as relative4, resolve as resolve7, sep as sep3 } from "node:path";
 import { fileURLToPath } from "node:url";
 var QUIET_MS = Number(process.env.PAIL_NOTES_QUIET_MS ?? 2 * 6e4);
 var APART_MS = Number(process.env.PAIL_NOTES_APART_MS ?? 15 * 6e4);
@@ -12656,8 +12678,8 @@ var MOST_SESSIONS = 8;
 var MOST_GONE = 40;
 var MOST_OF_LAST = 3500;
 var MOST_GIVEN = 6e3;
-var offPath = () => join9(configDir(), "notes-off");
-var notesDir = () => join9(stateDir(), "notes");
+var offPath = () => join10(configDir(), "notes-off");
+var notesDir = () => join10(stateDir(), "notes");
 var exists = async (path) => await stat6(path).catch(() => null) !== null;
 async function notesAreOn() {
   if (await exists(offPath())) return false;
@@ -12670,7 +12692,7 @@ async function turnNotes(on) {
   }
   await keep(offPath(), "While this file is here, the Pail plugin leaves no notes. To have them again: npx pailsafe notes on\n");
   for (const f2 of await readdir3(notesDir()).catch(() => [])) {
-    if (f2.endsWith(".json")) await alone(join9(notesDir(), f2), () => rm6(join9(notesDir(), f2), { force: true }));
+    if (f2.endsWith(".json")) await alone(join10(notesDir(), f2), () => rm6(join10(notesDir(), f2), { force: true }));
   }
   return "Sessions leave no more notes, and aren't given any. What was noted on this computer is deleted. Notes in your AI folder stay until you delete them in Pail.";
 }
@@ -12680,7 +12702,7 @@ var git2 = async (folder2, ...args) => {
   return trouble ? "" : out.trimEnd();
 };
 var lines = (text3) => text3.split(/\r?\n/);
-var sha256 = (text3) => createHash("sha256").update(text3).digest("hex");
+var sha256 = (text3) => createHash2("sha256").update(text3).digest("hex");
 function nameOf(path) {
   const plain2 = path.normalize("NFC").toLowerCase().replace(/(^|\/)([a-z]):/, "$1$2").replace(/[<>:"|?*]/g, "_");
   const name = safePath(plain2) ?? "_";
@@ -12707,7 +12729,7 @@ async function projectOf(path) {
   };
   const [top = "", common = ""] = lines(await git2(at2, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"));
   if (!top || await inHome(top) === "") return { name: await byPlace(at2), folder: at2 };
-  const main2 = basename5(common) === ".git" ? dirname5(common) : top;
+  const main2 = basename6(common) === ".git" ? dirname5(common) : top;
   return { name: nameOfAddress(await git2(at2, "config", "--get", "remote.origin.url")) ?? await byPlace(resolve7(main2)), folder: resolve7(top) };
 }
 async function gitState(folder2) {
@@ -12764,7 +12786,7 @@ function plain(text3, most) {
   const said = withoutSecrets(wellFormed(cut2).replace(/\r\n?/g, "\n").trim()).replace(/^ {0,3}#{1,6}[ \t](.*)$/gm, (_2, heading) => `**${heading.trim()}**`).replace(/^(?=##)/gm, " ");
   return clip(said, most);
 }
-var journalPath = (project) => join9(notesDir(), `of-${sha256(project).slice(0, 16)}.json`);
+var journalPath = (project) => join10(notesDir(), `of-${sha256(project).slice(0, 16)}.json`);
 var sendingPath = (project) => `${journalPath(project)}.sending`;
 async function read2(project) {
   try {
@@ -13007,7 +13029,7 @@ var sessionIn = (j2, id, ai, folder2) => {
   if (!s2) j2.sessions.push(s2 = { id, ai, folder: folder2, at: (/* @__PURE__ */ new Date()).toISOString(), asked: [] });
   return s2;
 };
-var toldPath = () => join9(stateDir(), "notes-told");
+var toldPath = () => join10(stateDir(), "notes-told");
 var ABOUT = "Pail leaves a short note about each session, so the next one can carry on: on this computer and, once it's connected, encrypted in your AI folder. To turn that off: npx pailsafe notes off";
 async function writeDown(input2, ai) {
   if (!input2.session_id || !await notesAreOn() || !await exists(toldPath())) return;
@@ -13118,7 +13140,7 @@ async function readNotes(folder2, by = "") {
   if (note.own.body || note.copies.some((c2) => c2.body !== null)) return `${only}${clip(textOf(name, note), 4e4)}`;
   if (problem) throw new Problem(`There are no notes on ${name} on this computer, and the ones in the AI folder couldn't be looked up. ${because(problem)}`);
   if (!key) return `There are no notes on ${name} yet. This computer isn't connected to Pail, so there may be some on other computers. To connect it, use the connect tool, or run: npx pailsafe connect`;
-  const alike = [...new Set((await (await inPail(name, key, ASKED_PATIENCE_MS)).all()).map((f2) => f2.path))].filter((p2) => p2.startsWith("notes/") && basename5(p2) === `${basename5(name)}.md`);
+  const alike = [...new Set((await (await inPail(name, key, ASKED_PATIENCE_MS)).all()).map((f2) => f2.path))].filter((p2) => p2.startsWith("notes/") && basename6(p2) === `${basename6(name)}.md`);
   return `There are no notes on ${name} yet.${alike.length ? ` There are on a folder of the same name that's kept somewhere else. If that's the one, open it in the AI folder: ${alike.slice(0, 5).join(", ")}` : ""}`;
 }
 var thisRun = randomUUID();
@@ -14651,7 +14673,7 @@ import { randomBytes as randomBytes5 } from "node:crypto";
 import { watch } from "node:fs";
 import { copyFile as copyFile5, mkdir as mkdir5, readFile as readFile6, realpath as realpath7, rename as rename6, rm as rm9, stat as stat9, symlink, writeFile as writeFile4 } from "node:fs/promises";
 import { homedir as homedir7 } from "node:os";
-import { basename as basename7, dirname as dirname8, join as join12, parse, resolve as resolve8 } from "node:path";
+import { basename as basename8, dirname as dirname8, join as join13, parse, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/sync.ts
@@ -14659,7 +14681,7 @@ import { randomBytes as randomBytes4 } from "node:crypto";
 import { constants as constants5, createWriteStream as createWriteStream3 } from "node:fs";
 import { chmod as chmod2, copyFile as copyFile4, lstat as lstat5, mkdir as mkdir4, readdir as readdir5, readFile as readFile5, realpath as realpath6, rename as rename5, rm as rm8, rmdir, stat as stat8, utimes as utimes2, writeFile as writeFile3 } from "node:fs/promises";
 import { homedir as homedir6, hostname as hostname4 } from "node:os";
-import { basename as basename6, dirname as dirname7, extname, isAbsolute as isAbsolute4, join as join11, relative as relative5, sep as sep4 } from "node:path";
+import { basename as basename7, dirname as dirname7, extname, isAbsolute as isAbsolute4, join as join12, relative as relative5, sep as sep4 } from "node:path";
 import { Readable as Readable3, Transform } from "node:stream";
 import { pipeline as pipeline3 } from "node:stream/promises";
 
@@ -14989,19 +15011,19 @@ function together2(base, mine, theirs) {
 }
 
 // src/store.ts
-import { createHash as createHash2, randomBytes as randomBytes3 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes3 } from "node:crypto";
 import { constants as constants3, createReadStream as createReadStream2 } from "node:fs";
 import { copyFile as copyFile3, mkdir as mkdir3, open as open3, readdir as readdir4, readFile as readFile4, rename as rename4, rm as rm7, stat as stat7, statfs as statfs2 } from "node:fs/promises";
-import { dirname as dirname6, join as join10 } from "node:path";
+import { dirname as dirname6, join as join11 } from "node:path";
 import * as zlib from "node:zlib";
 var SMALL2 = 1024 * 1024;
 var WASTE = 0.5;
 var FOR_BIG = 0.8;
 var FREE_BIG = 2 * 1024 ** 3;
 var FREE_SMALL = 200 * 1024 ** 2;
-var hashOf = (bytes) => createHash2("sha256").update(bytes).digest("base64url");
+var hashOf = (bytes) => createHash3("sha256").update(bytes).digest("base64url");
 async function hashOfFile(path) {
-  const hash2 = createHash2("sha256");
+  const hash2 = createHash3("sha256");
   for await (const chunk of createReadStream2(path, { highWaterMark: SMALL2 })) hash2.update(chunk);
   return hash2.digest("base64url");
 }
@@ -15017,7 +15039,7 @@ function unsqueeze(how, bytes) {
   return how === "zstd" ? zlib.zstdDecompressSync(bytes) : how === "deflate" ? zlib.inflateRawSync(bytes) : bytes;
 }
 async function openStore(dir, most = Infinity) {
-  const index = JSON.parse(await kept(join10(dir, "contents.json")) ?? "{}");
+  const index = JSON.parse(await kept(join11(dir, "contents.json")) ?? "{}");
   let used = Object.values(index).reduce((n2, [, , length]) => n2 + length, 0);
   let coming = 0;
   const { bavail, bsize } = await statfs2(dirname6(dirname6(dir))).catch(() => ({ bavail: Infinity, bsize: 1 }));
@@ -15026,10 +15048,10 @@ async function openStore(dir, most = Infinity) {
   let isChanged = false;
   let pack;
   let opening;
-  const at2 = (name) => join10(dir, "contents", name);
+  const at2 = (name) => join11(dir, "contents", name);
   const fresh2 = (kind) => `${Date.now().toString(36)}${randomBytes3(5).toString("hex")}.${kind}`;
   const startPack = () => opening ??= (async () => {
-    await mkdir3(join10(dir, "contents"), { recursive: true, mode: 448 });
+    await mkdir3(join11(dir, "contents"), { recursive: true, mode: 448 });
     const name = fresh2("pack");
     return pack = { name, file: await open3(at2(name), "wx", 384), end: 0 };
   })();
@@ -15064,9 +15086,9 @@ async function openStore(dir, most = Infinity) {
     isChanged = true;
   }
   async function addLarge(path) {
-    await mkdir3(join10(dir, "contents"), { recursive: true, mode: 448 });
+    await mkdir3(join11(dir, "contents"), { recursive: true, mode: 448 });
     const temp = at2(fresh2("tmp"));
-    const hash2 = createHash2("sha256");
+    const hash2 = createHash3("sha256");
     let size2 = 0;
     try {
       const isShared = process.platform !== "win32" && await copyFile3(path, temp, constants3.COPYFILE_FICLONE_FORCE).then(() => true, () => false);
@@ -15101,7 +15123,7 @@ async function openStore(dir, most = Infinity) {
       await pack.file.close();
       pack = opening = void 0;
     }
-    if (isChanged) await keep(join10(dir, "contents.json"), JSON.stringify(index));
+    if (isChanged) await keep(join11(dir, "contents.json"), JSON.stringify(index));
     isChanged = false;
   }
   async function read4(hash2) {
@@ -15171,7 +15193,7 @@ async function openStore(dir, most = Infinity) {
       isChanged = true;
       await flush();
       const used2 = new Set(Object.values(index).map(([name]) => name));
-      for (const name of await readdir4(join10(dir, "contents")).catch(() => [])) {
+      for (const name of await readdir4(join11(dir, "contents")).catch(() => [])) {
         const isOld = gone.includes(name) || ((await stat7(at2(name)).catch(() => null))?.mtimeMs ?? Infinity) < Date.now() - 60 * 6e4;
         if (!used2.has(name) && isOld) await rm7(at2(name), { force: true }).catch(() => {
         });
@@ -15231,8 +15253,8 @@ async function openRemote(client) {
     }
   };
 }
-var syncDir = () => join11(stateDir(), "sync");
-var statePath = (folder2) => join11(syncDir(), `${hashOf(new TextEncoder().encode(isCaseBlind3 ? folder2.toLowerCase() : folder2)).slice(0, 20).replace(/[-_]/g, "0")}.json`);
+var syncDir = () => join12(stateDir(), "sync");
+var statePath = (folder2) => join12(syncDir(), `${hashOf(new TextEncoder().encode(isCaseBlind3 ? folder2.toLowerCase() : folder2)).slice(0, 20).replace(/[-_]/g, "0")}.json`);
 async function readState2({ folder: folder2, id }) {
   const files = /* @__PURE__ */ Object.create(null);
   const fresh2 = { id, files };
@@ -15248,10 +15270,10 @@ var forgetState = (folder2) => rm8(statePath(folder2), { force: true }).catch(()
 });
 async function localPaths(library) {
   const found = /* @__PURE__ */ new Map();
-  const all2 = JSON.parse(await kept(join11(configDir(), "synced.json")).catch(() => null) ?? "[]");
+  const all2 = JSON.parse(await kept(join12(configDir(), "synced.json")).catch(() => null) ?? "[]");
   for (const of of all2) {
     if (of.library !== library) continue;
-    for (const [path, { id, disk = path }] of Object.entries((await readState2(of)).files)) found.set(of.at ? `${of.at}/${path}` : path, { id, absolute: join11(of.folder, ...disk.split("/")) });
+    for (const [path, { id, disk = path }] of Object.entries((await readState2(of)).files)) found.set(of.at ? `${of.at}/${path}` : path, { id, absolute: join12(of.folder, ...disk.split("/")) });
   }
   return found;
 }
@@ -15261,7 +15283,7 @@ async function unfit(folder2, path) {
   for (const [i2, part] of parts.entries()) {
     if (/^\.(git|hg|svn)$/i.test(part)) return "it's part of a repository's own files";
     if (localName(part) !== part) return "Windows can't have a file by that name";
-    const isListed = async () => (await readdir5(join11(folder2, ...parts.slice(0, i2))).catch(() => [])).some((n2) => n2.toLowerCase() === part.toLowerCase());
+    const isListed = async () => (await readdir5(join12(folder2, ...parts.slice(0, i2))).catch(() => [])).some((n2) => n2.toLowerCase() === part.toLowerCase());
     if (isWindows3 && SHORT.test(part) && !await isListed()) return "Windows could take that name for another file's";
   }
   return null;
@@ -15330,13 +15352,13 @@ async function otherNames({ folder: folder2, names: names2 = [] }) {
   const listed = (dir) => readdir5(dir, { withFileTypes: true }).catch(() => []);
   const top = await listed(homedir6());
   const isSettings = new RegExp(`^(?:${AIS}|\\.config)$`, "i");
-  const dirs = top.filter((e) => isSettings.test(e.name)).map((e) => join11(homedir6(), e.name));
-  const links = [top.filter((e) => e.isSymbolicLink()).map((e) => join11(homedir6(), e.name)), ...await Promise.all(dirs.map(async (dir) => (await listed(dir)).filter((e) => e.isSymbolicLink()).map((e) => join11(dir, e.name))))].flat();
-  await mapLimit(links, 16, async (link) => {
-    const real2 = await realpath6(link).catch(() => null);
+  const dirs = top.filter((e) => isSettings.test(e.name)).map((e) => join12(homedir6(), e.name));
+  const links = [top.filter((e) => e.isSymbolicLink()).map((e) => join12(homedir6(), e.name)), ...await Promise.all(dirs.map(async (dir) => (await listed(dir)).filter((e) => e.isSymbolicLink()).map((e) => join12(dir, e.name))))].flat();
+  await mapLimit(links, 16, async (link2) => {
+    const real2 = await realpath6(link2).catch(() => null);
     if (real2 === null) return;
-    if (inside(real2, folder2)) found.push({ from: toPosix(relative5(folder2, real2)), to: toPosix(link) });
-    else if (inside(folder2, real2)) found.push({ from: "", to: toPosix(join11(link, relative5(real2, folder2))) });
+    if (inside(real2, folder2)) found.push({ from: toPosix(relative5(folder2, real2)), to: toPosix(link2) });
+    else if (inside(folder2, real2)) found.push({ from: "", to: toPosix(join12(link2, relative5(real2, folder2))) });
   });
   return found;
 }
@@ -15401,7 +15423,7 @@ async function round(of, remote, client, memory, tell, isOver) {
   for (const u2 of project.unreadable) trouble(u2.path, "it couldn't be read");
   for (const l2 of project.leftOut) if (l2.why === "undecided") trouble(l2.path, "it's big and Git ignores it, so it stays only here. To have it go along: npx pailsafe rules shows how");
   const cased = new Map(isCaseBlind3 ? [...here.values()].map((h2) => [h2.disk.toLowerCase(), h2.disk]) : []);
-  const absolute = (path) => here.get(path)?.absolute ?? join11(folder2, ...path.split("/"));
+  const absolute = (path) => here.get(path)?.absolute ?? join12(folder2, ...path.split("/"));
   const onDisk = async (path) => {
     const found = await lookAt(absolute(path));
     return found !== "nothing" && isCaseBlind3 && !here.has(path) && cased.has(path.toLowerCase()) ? "cased" : found;
@@ -15534,7 +15556,7 @@ async function round(of, remote, client, memory, tell, isOver) {
   async function makeWay(path) {
     let way = folder2;
     for (const part of path.split("/").slice(0, -1)) {
-      way = join11(way, part);
+      way = join12(way, part);
       const info = await lstat5(way).catch((err) => isAbsent(err) ? null : Promise.reject(err));
       if (!info) await mkdir4(way).catch((err) => err.code === "EEXIST" ? void 0 : Promise.reject(err));
       else if (!info.isDirectory()) throw new Error(`${way} is ${info.isSymbolicLink() ? "a link" : "a file"} on this computer, so nothing is put in it`);
@@ -15543,7 +15565,7 @@ async function round(of, remote, client, memory, tell, isOver) {
   async function put(path, before, write2, { modifiedAt, isExecutable, isPrivate }) {
     const target = absolute(path);
     await makeWay(path);
-    const temp = join11(dirname7(target), `.pail-${randomBytes4(6).toString("hex")}.tmp`);
+    const temp = join12(dirname7(target), `.pail-${randomBytes4(6).toString("hex")}.tmp`);
     try {
       await write2(temp);
       if (!isWindows3) {
@@ -15564,7 +15586,7 @@ async function round(of, remote, client, memory, tell, isOver) {
     if (!isCaseBlind3 || !path.includes("/")) return path;
     const way = dirname7(absolute(path));
     if (!ways.has(way)) ways.set(way, realpath6(way).then((real2) => toPosix(relative5(folder2, real2)).normalize("NFC"), () => dirname7(path)));
-    return `${await ways.get(way)}/${basename6(path)}`;
+    return `${await ways.get(way)}/${basename7(path)}`;
   };
   const others = await otherNames(of);
   const homePath = `${toPosix(await realpath6(homedir6()).catch(() => homedir6()))}/`;
@@ -15595,7 +15617,7 @@ async function round(of, remote, client, memory, tell, isOver) {
     for (const all2 of held.values()) {
       const [{ path, there, kind }] = all2.sort((a2, b2) => a2.path < b2.path ? -1 : 1);
       const why = kind === "runs" ? "programs run or obey a file like this by themselves, so it isn't put here unasked" : "your AIs would obey it, so it isn't put here until you've looked at it";
-      const look2 = isPlain(full(path)) ? `npx pailsafe open "${full(path)}"${isPlain(basename6(folder2)) ? `. To have it here, add --to "${absolute(path)}"${here.has(path) ? " --replace" : ""}` : ""}` : "at https://pailsafe.com";
+      const look2 = isPlain(full(path)) ? `npx pailsafe open "${full(path)}"${isPlain(basename7(folder2)) ? `. To have it here, add --to "${absolute(path)}"${here.has(path) ? " --replace" : ""}` : ""}` : "at https://pailsafe.com";
       const more = kind === "runs" && there.auto ? `. To have files like this come along from your other computers: npx pailsafe sync "${folder2}" --with-settings` : "";
       trouble(all2.length > 1 ? `${path} and ${all2.length - 1} more` : path, `${there.by} saved it, and ${why}. Look at it first: ${look2}${more}`);
     }
@@ -15670,10 +15692,10 @@ async function round(of, remote, client, memory, tell, isOver) {
     const kind = extname(path);
     const when = /* @__PURE__ */ new Date();
     const two = (n2) => String(n2).padStart(2, "0");
-    const name = `${basename6(path, kind)} (conflict, ${localName(computer().replace(/[/\\()]/g, " ").trim())}, ${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}.${two(when.getMinutes())}`;
+    const name = `${basename7(path, kind)} (conflict, ${localName(computer().replace(/[/\\()]/g, " ").trim())}, ${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}.${two(when.getMinutes())}`;
     for (let i2 = 1; ; i2++) {
       const own2 = `${name}${i2 > 1 ? ` ${i2}` : ""})${kind}`;
-      const beside = join11(dirname7(mine.absolute), own2);
+      const beside = join12(dirname7(mine.absolute), own2);
       const isMade = await copyFile4(mine.absolute, beside, constants5.COPYFILE_EXCL).then(() => true, (err) => err.code === "EEXIST" ? false : Promise.reject(err));
       if (!isMade) continue;
       if (await contentHash(beside) !== mine.hash) {
@@ -15721,7 +15743,7 @@ var MOST_WAIT_MS = 15e3;
 var FULL_MS = Number(process.env.PAIL_SYNC_FULL_MS ?? 5 * 6e4);
 var BLIND_MS = 3e4;
 var LISTEN_SECONDS = 25;
-var syncedPath = () => join12(configDir(), "synced.json");
+var syncedPath = () => join13(configDir(), "synced.json");
 async function syncedFolders() {
   const text3 = await kept(syncedPath());
   if (!text3?.trim()) return [];
@@ -15744,10 +15766,10 @@ var really = async (path) => {
   return realpath7(at2).catch(() => at2);
 };
 var placeOf = (at2) => at2 ? `"${at2}" in your AI folder` : "your whole AI folder";
-var statusPath = () => join12(syncDir(), "status.json");
-var runningPath = () => join12(syncDir(), "running");
-var leavePath = () => join12(syncDir(), "leave");
-var lookPath = () => join12(syncDir(), "look");
+var statusPath = () => join13(syncDir(), "status.json");
+var runningPath = () => join13(syncDir(), "running");
+var leavePath = () => join13(syncDir(), "leave");
+var lookPath = () => join13(syncDir(), "look");
 var readStatus = async () => {
   try {
     return JSON.parse(await kept(statusPath()) ?? "null");
@@ -15775,7 +15797,7 @@ var ago2 = (iso) => {
   const s2 = Math.max(0, (Date.now() - Date.parse(iso)) / 1e3);
   return s2 < 60 ? "just now" : s2 < 3600 ? `${plural(Math.round(s2 / 60), "minute")} ago` : s2 < 86400 ? `${plural(Math.round(s2 / 3600), "hour")} ago` : utc(new Date(iso));
 };
-var askedPath = (f2) => join12(syncDir(), `asked-${f2.id}`);
+var askedPath = (f2) => join13(syncDir(), `asked-${f2.id}`);
 async function say(f2, s2, isOn, once2 = "") {
   const lines2 = [`${f2.folder} is kept the same as ${placeOf(f2.at)}${f2.settings ? ", with settings and hooks from your other computers" : ""}.`];
   if (!isOn) lines2.push("Pail isn't doing it right now. To start it: npx pailsafe sync");
@@ -15825,8 +15847,8 @@ var isOlder = (a2, b2) => {
   return false;
 };
 async function ownCopy(version2) {
-  const dir = join12(stateDir(), "program");
-  const [at2, versionAt] = [join12(dir, "pailsafe.mjs"), join12(dir, "version")];
+  const dir = join13(stateDir(), "program");
+  const [at2, versionAt] = [join13(dir, "pailsafe.mjs"), join13(dir, "version")];
   const there = (await kept(versionAt))?.trim();
   if (there && isOlder(version2, there) && await stat9(at2).catch(() => null)) return at2;
   const from = fileURLToPath2(import.meta.url);
@@ -15947,7 +15969,7 @@ async function run(version2) {
     job.due = Math.min(Math.max(now() + QUIET_MS2, 0), job.since + MOST_WAIT_MS);
     nudge();
   };
-  let link;
+  let link2;
   async function follow({ remote, stop }) {
     let wait = 1e3;
     let wasOff = false;
@@ -15969,8 +15991,8 @@ async function run(version2) {
   }
   const cutOff = (err) => {
     for (const f2 of jobs.keys()) status.folders[f2] = { ...status.folders[f2] ?? { files: 0, troubles: [] }, doing: "stopped", why: `${err.message} To connect again: npx pailsafe connect` };
-    link?.stop.abort();
-    link = void 0;
+    link2?.stop.abort();
+    link2 = void 0;
     publish();
   };
   async function readList() {
@@ -15991,9 +16013,9 @@ async function run(version2) {
       } else if (JSON.stringify(job.of) !== JSON.stringify(of)) Object.assign(job, { of, due: 0 });
     }
     const key = await folderKey().catch(() => "");
-    if (link && link.key !== key) {
-      link.stop.abort();
-      link = void 0;
+    if (link2 && link2.key !== key) {
+      link2.stop.abort();
+      link2 = void 0;
     }
     publish();
     return key;
@@ -16013,13 +16035,13 @@ async function run(version2) {
     while (!over.signal.aborted) {
       if (isNewList) key = await readList();
       if (jobs.size === 0 || await stat9(leavePath()).catch(() => null) || !await isStillThis()) break;
-      if (!link && key && now() >= tryAt) {
+      if (!link2 && key && now() >= tryAt) {
         const client = createFolderClient({ baseUrl: server(), folderKey: key });
         try {
-          link = { key, client, remote: await openRemote(client), stop: new AbortController() };
+          link2 = { key, client, remote: await openRemote(client), stop: new AbortController() };
           tries = 0;
           for (const job of jobs.values()) job.due = 0;
-          void follow(link);
+          void follow(link2);
         } catch (err) {
           tryAt = now() + Math.min(2 ** tries++ * 1e3, 6e4);
           const isUp = err instanceof PailApiError && !isOffline(err);
@@ -16032,7 +16054,7 @@ async function run(version2) {
         publish();
       }
       const next = [...jobs.values()].sort((a2, b2) => a2.due - b2.due)[0];
-      const until = link ? next.due : key ? tryAt : now() + 6e4;
+      const until = link2 ? next.due : key ? tryAt : now() + 6e4;
       if (until > now()) {
         await new Promise((go) => {
           const timer = setTimeout(go, Math.min(until - now(), 6e4));
@@ -16043,11 +16065,11 @@ async function run(version2) {
         };
         continue;
       }
-      if (link) await work(next, link);
+      if (link2) await work(next, link2);
     }
   } finally {
     clearInterval(beat);
-    link?.stop.abort();
+    link2?.stop.abort();
     for (const l2 of listens) l2?.close();
     for (const j2 of jobs.values()) j2.eye.close();
     await writing;
@@ -16108,7 +16130,7 @@ async function addSynced(path, { as, join: isJoined = false, settings } = {}) {
     await mkdir5(folder2, { recursive: true });
     folder2 = await really(folder2);
   }
-  const at2 = as === void 0 ? safePath(basename7(folder2)) : /^[\\/.]+$/.test(as.trim()) ? "" : safePath(as) ?? "";
+  const at2 = as === void 0 ? safePath(basename8(folder2)) : /^[\\/.]+$/.test(as.trim()) ? "" : safePath(as) ?? "";
   if (as?.trim() === "") throw new Problem("What should it be called? For all of the AI folder: --as /");
   const key = await folderKey();
   const { libraryId: library } = parseFolderKey(key);
@@ -16169,7 +16191,7 @@ async function sync(version2, path, request = {}, tell = () => {
   const text3 = await say(folder2, s2 ?? (await readStatus())?.folders[folder2.folder], true);
   if (!isNew || !s2) return text3;
   return `${text3}
-It goes on by itself while this computer is on. On your other computer, run the same: npx pailsafe sync "${basename7(folder2.folder)}"${folder2.at === basename7(folder2.folder) ? "" : ` --as "${folder2.at || "/"}"`}
+It goes on by itself while this computer is on. On your other computer, run the same: npx pailsafe sync "${basename8(folder2.folder)}"${folder2.at === basename8(folder2.folder) ? "" : ` --as "${folder2.at || "/"}"`}
 To have it start when you log in: npx pailsafe sync at-login on`;
 }
 var ANSWERS = "--gone remove takes them away everywhere, and --gone keep brings them back.";
@@ -16235,7 +16257,7 @@ var LOGIN_NAME = "com.pailsafe.sync";
 function loginItem(platform, node2, program2, at2) {
   if (platform === "win32") {
     const quoted2 = (p2) => `"${p2.replaceAll("%", "%%")}"`;
-    return { path: join12(at2.appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Pail sync.cmd"), text: `@rem Made by: npx pailsafe sync at-login on\r
+    return { path: join13(at2.appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Pail sync.cmd"), text: `@rem Made by: npx pailsafe sync at-login on\r
 @chcp 65001 >nul\r
 @start "" /min ${quoted2(node2)} ${quoted2(program2)} sync start\r
 ` };
@@ -16243,7 +16265,7 @@ function loginItem(platform, node2, program2, at2) {
   if (platform === "darwin") {
     const xml = (s2) => s2.replace(/[&<>]/g, (c2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c2]);
     return {
-      path: join12(at2.home, "Library", "LaunchAgents", `${LOGIN_NAME}.plist`),
+      path: join13(at2.home, "Library", "LaunchAgents", `${LOGIN_NAME}.plist`),
       text: `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -16261,7 +16283,7 @@ function loginItem(platform, node2, program2, at2) {
   if (at2.hasSystemd) {
     const quoted2 = (p2) => `"${p2.replace(/[\\"]/g, "\\$&").replaceAll("%", "%%").replaceAll("$", "$$$$")}"`;
     return {
-      path: join12(at2.config, "systemd", "user", "pail-sync.service"),
+      path: join13(at2.config, "systemd", "user", "pail-sync.service"),
       text: `# Made by: npx pailsafe sync at-login on
 [Unit]
 Description=Pail: keeps folders the same on every computer
@@ -16273,11 +16295,11 @@ Nice=10
 [Install]
 WantedBy=default.target
 `,
-      link: join12(at2.config, "systemd", "user", "default.target.wants", "pail-sync.service")
+      link: join13(at2.config, "systemd", "user", "default.target.wants", "pail-sync.service")
     };
   }
   const quoted = (p2) => `"${p2.replace(/[\\"`$]/g, "\\\\$&").replaceAll("%", "%%")}"`;
-  return { path: join12(at2.config, "autostart", "pail-sync.desktop"), text: `[Desktop Entry]
+  return { path: join13(at2.config, "autostart", "pail-sync.desktop"), text: `[Desktop Entry]
 Type=Application
 Name=Pail sync
 Comment=Keeps folders the same on every computer
@@ -16289,7 +16311,7 @@ NoDisplay=true
 async function atLogin(version2, on) {
   const hasSystemd = await stat9("/run/systemd/system").catch(() => null) !== null;
   const program2 = on ? await ownCopy(version2) : "";
-  const item = loginItem(process.platform, process.execPath, program2, { home: homedir7(), config: process.env.XDG_CONFIG_HOME ?? join12(homedir7(), ".config"), appData: process.env.APPDATA ?? join12(homedir7(), "AppData", "Roaming"), hasSystemd });
+  const item = loginItem(process.platform, process.execPath, program2, { home: homedir7(), config: process.env.XDG_CONFIG_HOME ?? join13(homedir7(), ".config"), appData: process.env.APPDATA ?? join13(homedir7(), "AppData", "Roaming"), hasSystemd });
   if (item.link) await rm9(item.link, { force: true });
   if (!on) {
     await rm9(item.path, { force: true });
@@ -16309,7 +16331,7 @@ async function atLogin(version2, on) {
 import { randomInt } from "node:crypto";
 import { appendFile, chmod as chmod3, lstat as lstat6, mkdir as mkdir6, open as open4, readdir as readdir6, readFile as readFile7, readlink as readlink2, realpath as realpath8, rename as rename7, rm as rm10, rmdir as rmdir2, symlink as symlink2, writeFile as writeFile5 } from "node:fs/promises";
 import { homedir as homedir8 } from "node:os";
-import { basename as basename8, dirname as dirname9, isAbsolute as isAbsolute5, join as join13, relative as relative6, resolve as resolve9, sep as sep5 } from "node:path";
+import { basename as basename9, dirname as dirname9, isAbsolute as isAbsolute5, join as join14, relative as relative6, resolve as resolve9, sep as sep5 } from "node:path";
 
 // node_modules/diff/libesm/util/yield.js
 var enqueueTaskCalls = 0;
@@ -16999,10 +17021,10 @@ var GRACE_MS = 2e3;
 var UNSURE_MS2 = 1e3;
 var isWindows4 = process.platform === "win32";
 var isCaseBlind5 = isWindows4 || process.platform === "darwin";
-var undoDir = () => join13(stateDir(), "undo");
-var offPath2 = () => join13(configDir(), "undo-off");
+var undoDir = () => join14(stateDir(), "undo");
+var offPath2 = () => join14(configDir(), "undo-off");
 var isThere = async (path) => await lstat6(path).catch(() => null) !== null;
-var toldPath2 = () => join13(stateDir(), "undo-told");
+var toldPath2 = () => join14(stateDir(), "undo-told");
 async function aboutUndo() {
   if (!await undoIsOn() || await isThere(toldPath2())) return;
   await keep(toldPath2(), "The person has been told about undo.\n");
@@ -17021,7 +17043,7 @@ async function turnUndo(on) {
   await patiently(() => rm10(undoDir(), { recursive: true, force: true }));
   return "Undo is off, and everything that was kept for it on this computer is deleted. Copies in your Pail aren't touched by this.";
 }
-var troublePath = () => join13(undoDir(), "trouble.txt");
+var troublePath = () => join14(undoDir(), "trouble.txt");
 var noteTrouble = async (err) => {
   if (await undoIsOn()) await keep(troublePath(), `${(/* @__PURE__ */ new Date()).toISOString()} ${err instanceof Error ? err.message : String(err)}
 `);
@@ -17044,23 +17066,23 @@ function finder(files) {
 }
 var keyOfFolder = (folder2) => hashOf(new TextEncoder().encode(isCaseBlind5 ? folder2.toLowerCase() : folder2)).slice(0, 20).replace(/[-_]/g, "0");
 async function openKept(folder2) {
-  const dir = join13(undoDir(), keyOfFolder(folder2));
-  const read4 = async () => ({ folder: folder2, dir, journal: JSON.parse(await kept(join13(dir, "journal.json")) ?? JSON.stringify({ folder: folder2, turns: [] })), store: await openStore(dir, MOST_BYTES) });
+  const dir = join14(undoDir(), keyOfFolder(folder2));
+  const read4 = async () => ({ folder: folder2, dir, journal: JSON.parse(await kept(join14(dir, "journal.json")) ?? JSON.stringify({ folder: folder2, turns: [] })), store: await openStore(dir, MOST_BYTES) });
   try {
     return await read4();
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err;
-    await patiently(() => rm10(join13(dir, "contents"), { recursive: true, force: true }));
-    for (const f2 of ["journal.json", "contents.json", "seen.json"]) await patiently(() => rm10(join13(dir, f2), { force: true }));
+    await patiently(() => rm10(join14(dir, "contents"), { recursive: true, force: true }));
+    for (const f2 of ["journal.json", "contents.json", "seen.json"]) await patiently(() => rm10(join14(dir, f2), { force: true }));
     return read4();
   }
 }
-var saveJournal = (k2) => keep(join13(k2.dir, "journal.json"), JSON.stringify(k2.journal), true);
-var withKept = (folder2, work) => alone(join13(undoDir(), keyOfFolder(folder2), "journal.json"), async () => {
+var saveJournal = (k2) => keep(join14(k2.dir, "journal.json"), JSON.stringify(k2.journal), true);
+var withKept = (folder2, work) => alone(join14(undoDir(), keyOfFolder(folder2), "journal.json"), async () => {
   const k2 = await openKept(folder2);
   for (const t2 of k2.journal.turns.filter((t3) => t3.goal !== void 0)) {
     try {
-      const wanted = [...Object.keys((await readTree(k2, t2.goal)).files).map((p2) => join13(folder2, p2)), ...Object.keys(t2.outside)];
+      const wanted = [...Object.keys((await readTree(k2, t2.goal)).files).map((p2) => join14(folder2, p2)), ...Object.keys(t2.outside)];
       await mapLimit(wanted, 32, (p2) => rm10(besideFor(p2, t2.id), { force: true }).catch(() => {
       }));
       await closeUndo(k2, t2, (await look(k2)).tree);
@@ -17077,13 +17099,13 @@ var withKept = (folder2, work) => alone(join13(undoDir(), keyOfFolder(folder2), 
   }
   return work(k2);
 });
-var treePath = (k2, id) => join13(k2.dir, "trees", id);
+var treePath = (k2, id) => join14(k2.dir, "trees", id);
 async function saveTree(k2, tree) {
   const files = Object.fromEntries(Object.entries(tree.files).sort(([a2], [b2]) => a2 < b2 ? -1 : 1));
   const bytes = new TextEncoder().encode(JSON.stringify({ files, out: [...tree.out].sort() }));
   const id = hashOf(bytes).slice(0, 32);
   if (await isThere(treePath(k2, id))) return id;
-  await mkdir6(join13(k2.dir, "trees"), { recursive: true, mode: 448 });
+  await mkdir6(join14(k2.dir, "trees"), { recursive: true, mode: 448 });
   const { how, bytes: small } = squeeze(bytes);
   const temp = `${treePath(k2, id)}.${process.pid}.tmp`;
   await writeFile5(temp, Buffer.concat([Buffer.from(how.padEnd(8)), small]), { mode: 384, flush: true });
@@ -17131,7 +17153,7 @@ async function look(k2) {
     k2.journal.namedOnlyAt = (/* @__PURE__ */ new Date()).toISOString();
     return named2(k2);
   }
-  const seenPath = join13(k2.dir, "seen.json");
+  const seenPath = join14(k2.dir, "seen.json");
   const seen = Object.assign(/* @__PURE__ */ Object.create(null), await kept(seenPath).then((t2) => JSON.parse(t2 ?? "{}")).catch(() => ({})));
   const files = noFiles();
   const next = /* @__PURE__ */ Object.create(null);
@@ -17180,7 +17202,7 @@ var headOf = async (folder2) => {
   return said.code === 0 && commit ? `${/^HEAD -> ([^,]+)/.exec(on)?.[1]?.replaceAll("@", "") ?? "no branch"}@${commit}` : void 0;
 };
 var isWanted = async () => await undoIsOn() && await isThere(toldPath2());
-var nowPath = (session) => join13(undoDir(), "now", `${session}.json`);
+var nowPath = (session) => join14(undoDir(), "now", `${session}.json`);
 var sessionOf = (input2) => (input2.session_id ?? "").replace(/[^\w-]/g, "").slice(0, 64);
 var readNow = async (session) => {
   try {
@@ -17211,7 +17233,7 @@ async function lastInLog(path, until) {
     await file2.close();
   }
 }
-var didPath = (t2) => join13(undoDir(), "now", `${t2.session}.${t2.key}.did`);
+var didPath = (t2) => join14(undoDir(), "now", `${t2.session}.${t2.key}.did`);
 async function didOf(k2, t2) {
   if (t2.did) return t2.did;
   const lines2 = (await kept(didPath(t2)).catch(() => null) ?? "").split("\n").filter(Boolean);
@@ -17237,7 +17259,7 @@ async function lastStep(t2) {
 async function changedSince(folder2, step, since) {
   const found = [];
   await mapLimit(pathsOf(step), 16, async (path) => {
-    for (let at2 = isAbsolute5(path) ? path : join13(folder2, path); ; at2 = dirname9(at2)) {
+    for (let at2 = isAbsolute5(path) ? path : join14(folder2, path); ; at2 = dirname9(at2)) {
       const info = await lstat6(at2).catch(() => null);
       if (!info && dirname9(at2) !== at2) continue;
       if (!info || Math.max(info.mtimeMs, info.ctimeMs) > since) found.push(path);
@@ -17312,7 +17334,7 @@ async function closeStale(k2, now) {
     t2.until = next?.at ?? t2.until;
   }
 }
-var besideFor = (target, id) => join13(dirname9(target), `.${id}-${hashOf(new TextEncoder().encode(basename8(target))).slice(0, 16)}.pail`);
+var besideFor = (target, id) => join14(dirname9(target), `.${id}-${hashOf(new TextEncoder().encode(basename9(target))).slice(0, 16)}.pail`);
 async function closeUndo(k2, turn, now, sure) {
   const [had, goal] = await Promise.all([readTree(k2, turn.before), readTree(k2, turn.goal)]);
   const done = /* @__PURE__ */ new Map();
@@ -17397,7 +17419,7 @@ async function namedOutside(command, cwd, folder2) {
   for (const w2 of words2.slice(0, 300)) {
     if (!w2 || w2.length > 1e3 || w2.startsWith("-") || /^[\\/]{2}/.test(w2)) continue;
     const own2 = isWindows4 ? w2.replace(/^(?:\/mnt)?\/([a-z])(?=\/|$)/i, "$1:/") : w2;
-    const path = /^~(?=$|[\\/])/.test(own2) ? join13(homedir8(), own2.slice(1)) : resolve9(cwd, own2);
+    const path = /^~(?=$|[\\/])/.test(own2) ? join14(homedir8(), own2.slice(1)) : resolve9(cwd, own2);
     if (isTooWide(path) || SYSTEM.test(path)) continue;
     for (const at2 of await namesOf(path)) {
       if (![path, at2].some((p2) => inside2(p2, folder2) || inside2(folder2, p2)) && !isTooWide(at2) && !SYSTEM.test(at2) && await isThere(at2)) found.add(at2);
@@ -17447,7 +17469,7 @@ async function undoBefore(input2, ai) {
       const all2 = await readProject(at2, [], { exact: true, most: MOST_OUTSIDE }).catch(() => null);
       if (!all2 || all2.files.reduce((n2, f2) => n2 + f2.size, 0) > MOST_OUTSIDE_BYTES) continue;
       await mapLimit(all2.files, 16, async (f2) => turn.outside[f2.absolute] ??= { before: await entryOf(k2, f2.absolute) });
-      for (const l2 of all2.symlinks) turn.outside[join13(at2, l2.path)] ??= { before: { to: l2.to } };
+      for (const l2 of all2.symlinks) turn.outside[join14(at2, l2.path)] ??= { before: { to: l2.to } };
     }
     await k2.store.flush();
     await saveJournal(k2);
@@ -17456,19 +17478,19 @@ async function undoBefore(input2, ai) {
 async function whereReally(path) {
   for (let at2 = path; ; at2 = dirname9(at2)) {
     const real2 = await realpath8(at2).catch(() => null);
-    if (real2 !== null) return join13(real2, relative6(at2, path));
+    if (real2 !== null) return join14(real2, relative6(at2, path));
     if (dirname9(at2) === at2) return path;
   }
 }
 async function namesOf(path) {
   const [real2, way] = await Promise.all([whereReally(path), whereReally(dirname9(path))]);
-  const at2 = join13(way, basename8(path));
+  const at2 = join14(way, basename9(path));
   return at2 !== real2 && (await lstat6(at2).catch(() => null))?.isSymbolicLink() ? [at2, real2] : [real2];
 }
 async function tidy2(k2) {
   const isOld = (t2) => Date.parse(t2.at) < Date.now() - KEEP_MS2;
   const treeSizes = /* @__PURE__ */ new Map();
-  for (const id of await readdir6(join13(k2.dir, "trees")).catch(() => [])) treeSizes.set(id, (await lstat6(treePath(k2, id)).catch(() => null))?.size ?? 0);
+  for (const id of await readdir6(join14(k2.dir, "trees")).catch(() => [])) treeSizes.set(id, (await lstat6(treePath(k2, id)).catch(() => null))?.size ?? 0);
   const isFull = k2.store.bytes() + [...treeSizes.values()].reduce((a2, b2) => a2 + b2, 0) > MOST_BYTES * FULL;
   const isDue = Date.parse(k2.journal.tidiedAt ?? "") < Date.now() - 24 * 60 * 60 * 1e3;
   k2.journal.tidiedAt ??= (/* @__PURE__ */ new Date()).toISOString();
@@ -17503,12 +17525,12 @@ async function tidy2(k2) {
   for (const id of treeSizes.keys()) if (!trees.has(id)) await rm10(treePath(k2, id), { force: true }).catch(() => {
   });
   for (const other of await readdir6(undoDir()).catch(() => [])) {
-    const dir = join13(undoDir(), other);
+    const dir = join14(undoDir(), other);
     if (dir === k2.dir) continue;
     if (other === "now") {
-      for (const f2 of await readdir6(dir).catch(() => [])) if (((await lstat6(join13(dir, f2)).catch(() => null))?.mtimeMs ?? Infinity) < Date.now() - KEEP_MS2) await rm10(join13(dir, f2), { force: true }).catch(() => {
+      for (const f2 of await readdir6(dir).catch(() => [])) if (((await lstat6(join14(dir, f2)).catch(() => null))?.mtimeMs ?? Infinity) < Date.now() - KEEP_MS2) await rm10(join14(dir, f2), { force: true }).catch(() => {
       });
-    } else if (((await lstat6(join13(dir, "journal.json")).catch(() => null))?.mtimeMs ?? Infinity) < Date.now() - KEEP_MS2) await rm10(dir, { recursive: true, force: true }).catch(() => {
+    } else if (((await lstat6(join14(dir, "journal.json")).catch(() => null))?.mtimeMs ?? Infinity) < Date.now() - KEEP_MS2) await rm10(dir, { recursive: true, force: true }).catch(() => {
     });
   }
 }
@@ -17674,15 +17696,15 @@ async function recase(folder2, path) {
     const names2 = await readdir6(at2);
     const name = names2.includes(part) ? part : names2.find((n2) => n2.toLowerCase() === part.toLowerCase());
     if (name === void 0) return;
-    if (name !== part) await patiently(() => rename7(join13(at2, name), join13(at2, part)));
-    at2 = join13(at2, part);
+    if (name !== part) await patiently(() => rename7(join14(at2, name), join14(at2, part)));
+    at2 = join14(at2, part);
   }
 }
 async function isWritten(folder2, path) {
   let at2 = folder2;
   for (const part of path.split("/")) {
     if (!(await readdir6(at2).catch(() => [])).includes(part)) return false;
-    at2 = join13(at2, part);
+    at2 = join14(at2, part);
   }
   return true;
 }
@@ -17704,7 +17726,7 @@ async function undo(at2, { id, since = false, files = [], anyway = false } = {},
     const now = await look(k2);
     await closeStale(k2, now.id);
     const { turns } = k2.journal;
-    const absolute = (p2) => isAbsolute5(p2) ? p2 : join13(folder2, p2);
+    const absolute = (p2) => isAbsolute5(p2) ? p2 : join14(folder2, p2);
     const inNow = finder(now.tree.files);
     const steps = [];
     const isStanding = async (step) => {
@@ -17913,7 +17935,7 @@ var slashes2 = (s2) => s2.replace(/[\\/]+/g, "/").toLowerCase();
 function reaches(command, cwd, folder2) {
   if (inside3(cwd, folder2) || inside3(folder2, cwd)) return true;
   const said = slashes2(command);
-  if (said.includes(basename9(folder2).toLowerCase())) return true;
+  if (said.includes(basename10(folder2).toLowerCase())) return true;
   if (/~|\$home|\$\{home|\$env:userprofile|%userprofile%/i.test(command) && inside3(folder2, homedir9())) return true;
   const up = command.split(/[\s"'\`;|&()=\\/]+/).filter((w2) => w2 === "..").length;
   if (up > 0 && inside3(folder2, resolve10(cwd, ...Array(up).fill("..")))) return true;
@@ -17936,14 +17958,14 @@ async function answer(said, input2, ai) {
   return said && say2({ hookSpecificOutput: { hookEventName: "PreToolUse", ..."tell" in said ? { additionalContext: said.tell } : "ask" in said ? { permissionDecision: "ask", permissionDecisionReason: short(said.ask) } : { permissionDecision: "deny", permissionDecisionReason: said.deny } } });
 }
 async function wasAsked({ session_id: session = "", cwd, tool_input: given2 }) {
-  const path = join14(stateDir(), "asked", `${session.replace(/[^\w-]/g, "").slice(0, 64)}.${createHash3("sha256").update(JSON.stringify([cwd, given2])).digest("hex").slice(0, 24)}`);
+  const path = join15(stateDir(), "asked", `${session.replace(/[^\w-]/g, "").slice(0, 64)}.${createHash4("sha256").update(JSON.stringify([cwd, given2])).digest("hex").slice(0, 24)}`);
   if (await kept(path).catch(() => null) === "answered") {
     await rm11(path, { force: true });
     return true;
   }
   await keep(path, "asked");
   for (const old of await readdir7(dirname10(path))) {
-    const at2 = join14(dirname10(path), old);
+    const at2 = join15(dirname10(path), old);
     if (Date.now() - ((await stat10(at2).catch(() => null))?.mtimeMs ?? Date.now()) > 24 * 60 * 6e4) await rm11(at2, { force: true });
   }
   return false;
@@ -17963,7 +17985,7 @@ async function aliases(command, cwds, folders = []) {
   for (const w2 of words2) {
     if (!w2 || w2.length > 4e3 || w2.startsWith("-") || paths.size >= MOST_PATHS) continue;
     const own2 = isWindows5 ? w2.replace(/^(?:\/mnt)?\/([a-z])(?=\/|$)/i, "$1:/").replace(/^[\\/]{2}\?[\\/]/, "") : w2;
-    if (/^~(?=$|[\\/])/.test(own2)) paths.add(join14(homedir9(), own2.slice(1)));
+    if (/^~(?=$|[\\/])/.test(own2)) paths.add(join15(homedir9(), own2.slice(1)));
     else for (const cwd of cwds) paths.add(resolve10(cwd, own2));
   }
   const late2 = pause2(LOOKUP_MS).then(() => []);
@@ -17972,8 +17994,8 @@ async function aliases(command, cwds, folders = []) {
       let real2 = await realpath9(said).catch(() => null);
       if (real2 !== null) {
         if (isSame(real2, said)) return [];
-        const whole = join14(real2, relative7(said, path));
-        while (isSame(basename9(said), basename9(real2)) && dirname10(said) !== said && dirname10(real2) !== real2) [said, real2] = [dirname10(said), dirname10(real2)];
+        const whole = join15(real2, relative7(said, path));
+        while (isSame(basename10(said), basename10(real2)) && dirname10(said) !== said && dirname10(real2) !== real2) [said, real2] = [dirname10(said), dirname10(real2)];
         return [{ said, real: real2, whole }];
       }
       if (dirname10(said) === said) return [];
@@ -18024,8 +18046,8 @@ var isThere2 = async (folder2) => await stat10(folder2).catch(() => null) !== nu
 async function losing(command, cwd, all2, shell, links) {
   const real2 = new Map(await Promise.all([...new Set(all2.map((u2) => u2.folder))].map(async (f2) => [f2, (await both2(f2)).at(-1)])));
   const places2 = all2.flatMap((of) => {
-    const own2 = join14(real2.get(of.folder), relative7(of.folder, of.path));
-    const linked = links.flatMap((l2) => inside3(own2, l2.real) ? [join14(l2.said, relative7(l2.real, own2))] : of.isFolder && inside3(l2.real, own2) ? [l2.said] : []);
+    const own2 = join15(real2.get(of.folder), relative7(of.folder, of.path));
+    const linked = links.flatMap((l2) => inside3(own2, l2.real) ? [join15(l2.said, relative7(l2.real, own2))] : of.isFolder && inside3(l2.real, own2) ? [l2.said] : []);
     return [.../* @__PURE__ */ new Set([of.path, own2, ...linked])].map((path) => ({ ...of, path, of }));
   });
   try {
@@ -47540,7 +47562,7 @@ var StdioServerTransport = class {
 
 // src/searching.ts
 import { mkdir as mkdir7, readFile as readFile8, rename as rename8, rm as rm12, writeFile as writeFile7 } from "node:fs/promises";
-import { dirname as dirname11, join as join15 } from "node:path";
+import { dirname as dirname11, join as join16 } from "node:path";
 import { deflateRawSync as deflateRawSync2, inflateRawSync as inflateRawSync2 } from "node:zlib";
 
 // src/search.ts
@@ -47671,7 +47693,7 @@ function textIn(bytes) {
 // src/searching.ts
 var MOST_FETCH_BYTES = Number(process.env.PAIL_SEARCH_BYTES ?? 60 * 1024 * 1024);
 var LABEL = "search-text";
-var keptPath = (library) => join15(stateDir(), "search", `${library}.bin`);
+var keptPath = (library) => join16(stateDir(), "search", `${library}.bin`);
 async function readKept(library, key) {
   try {
     const sealed = await readFile8(keptPath(library));
@@ -47923,7 +47945,7 @@ ${t2}`)))
       },
       annotations: { title: "Keep a folder the same everywhere", readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: true }
     },
-    ({ folder: folder3, name, join: join16, stop }) => answer2((!folder3 ? syncStatus() : stop ? stopSync(folder3) : sync(version2, folder3, { as: name, join: join16 }, void 0, CONNECT_WAIT_MS)).then(text2))
+    ({ folder: folder3, name, join: join17, stop }) => answer2((!folder3 ? syncStatus() : stop ? stopSync(folder3) : sync(version2, folder3, { as: name, join: join17 }, void 0, CONNECT_WAIT_MS)).then(text2))
   );
   mcp.registerTool(
     "check_copy",
