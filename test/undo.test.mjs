@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -222,7 +222,7 @@ test("files outside the project are kept when an edit or a command names them", 
     await writeFile(join(other, "new.txt"), "new");
   });
   const list = await changes(dir);
-  assert.ok(list.includes(join(other, "pics", "one.jpg")), list);
+  assert.ok(list.includes(join(await realpath(other), "pics", "one.jpg")), list);
   const r = await undo(dir);
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(Object.keys(await all(other)).sort(), ["config.json", "pics/", "pics/one.jpg", "pics/two.jpg"]);
@@ -488,6 +488,31 @@ test("what a stopped undo replaced can be had back, also if the file was changed
   assert.match(await changes(dir), /which was stopped halfway[^]*Pail's record of this one is damaged/);
   await request(dir, "Something else", async (ai) => (await ai.edit(join(dir, "b.txt")), writeFile(join(dir, "b.txt"), "else")));
   assert.match((await undo(dir)).out, /“Something else”: 1 file as it was/);
+});
+
+test("a project that's reached through a link is the same one, and its files are never taken for others", async () => {
+  const dir = await folder("behind", { "a.txt": "a1", "b.txt": "b1", "c.txt": "c1" });
+  const other = await folder("elsewhere", { "o.txt": "o1", "p.txt": "p1" });
+  const [way, out] = [join(work, "way-in"), join(work, "way-out")];
+  await symlink(dir, way, "junction");
+  await symlink(other, out, "junction");
+  await request(way, "Change them all", async (ai) => {
+    await ai.edit(join(way, "a.txt"));
+    await writeFile(join(way, "a.txt"), "a2");
+    await ai.bash(`rm ${join(way, "b.txt")} ${join(out, "o.txt")}`);
+    await Promise.all([rm(join(way, "b.txt")), rm(join(out, "o.txt"))]);
+    await ai.edit(join(out, "p.txt"));
+    await writeFile(join(out, "p.txt"), "p2");
+  });
+  const list = await changes(way);
+  assert.equal(list.match(/b\.txt/g).length, 1, list);
+  assert.equal(list.match(/o\.txt/g).length, 1, list);
+  const refused = await undo(way, names(list)[0], join(way, "b.txt"));
+  assert.match(refused.out, /nothing has been undone\. For only some of its files: pailsafe undo \w{4} --only/);
+  assert.match((await undo(way, names(list)[0], "--only", join(way, "b.txt"))).out, /1 file as it was/);
+  const r = await undo(dir);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(await Promise.all([join(dir, "a.txt"), join(dir, "b.txt"), join(other, "o.txt"), join(other, "p.txt")].map((f) => readFile(f, "utf8"))), ["a1", "b1", "o1", "p1"]);
 });
 
 test("a command that comes before Pail has noted what was asked is part of the same request", async () => {

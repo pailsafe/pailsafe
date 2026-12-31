@@ -1,6 +1,8 @@
 // What the plugin does around an AI's commands, given the JSON Claude Code gives it.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
@@ -187,6 +189,23 @@ test("many at once don't get in each other's way", async () => {
     for (const r of await Promise.all([...folders.map((f) => run([what, f])), ...reading])) assert.equal(r.code, 0, r.out);
     assert.equal((await run(["protect"])).out.trim().split("\n").length, what === "protect" ? 7 : 1);
   }
+});
+
+test("what a stopped program left behind holds nobody up, and what's in use isn't taken away", async () => {
+  const lock = join(env.PAIL_CONFIG_DIR, "protected.json.lock");
+  const ended = spawnSync(process.execPath, ["-e", "0"]).pid;
+  const site = await folder("Locked", { "a.txt": "a" });
+  await writeFile(lock, String(ended));
+  assert.equal((await run(["protect", site])).code, 0);
+  assert.equal(existsSync(lock), false);
+  // This one is at work, and lets go of it in a moment.
+  await writeFile(lock, String(process.pid));
+  const waiting = run(["unprotect", site]);
+  await new Promise((r) => setTimeout(r, 1_200));
+  assert.equal(await readFile(lock, "utf8"), String(process.pid));
+  await rm(lock);
+  assert.equal((await waiting).code, 0);
+  assert.deepEqual((await readdir(env.PAIL_CONFIG_DIR)).filter((f) => f.includes(".lock")), []);
 });
 
 test("a damaged list of folders is said, and stops nothing but deleting", async () => {

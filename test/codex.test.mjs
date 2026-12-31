@@ -91,6 +91,8 @@ test("what it changes with a patch and with commands is kept and undone, inside 
 
 test("its next session gets the note, under its own name", async () => {
   const site = await folder("Noted", { "a.txt": "a" });
+  // Nothing is noted before somebody has been told about it.
+  await start("before", site);
   // Its sessions are numbered by the time, so two that start together begin the same.
   const [first, second] = ["01a2c8b6-6812-75f3-82a4-287591484927", "01a2c8b6-6812-75f3-82a4-28759148aaaa"];
   for (const [id, asked, said] of [[first, "Paint the shed", "Two walls are done."], [second, "Mow the lawn", "Half of it is."]]) {
@@ -101,7 +103,8 @@ test("its next session gets the note, under its own name", async () => {
   }
   const note = await until(async () => {
     const said = (await start("next", site)).map((s) => s.hookSpecificOutput?.additionalContext ?? "").join("");
-    return /Paint the shed/.test(said) && /Half of it is\./.test(said) && said;
+    // What was asked and what was answered are written down by two programs, and either can be first.
+    return [/Paint the shed/, /Mow the lawn/, /Two walls/, /Half of it is\./].every((t) => t.test(said)) && said;
   });
   assert.match(note, /Codex on .+\n[^]*- Mow the lawn/);
   assert.doesNotMatch(note, /HELPER|Claude Code/);

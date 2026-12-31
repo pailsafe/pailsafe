@@ -417,11 +417,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names2, constants5) {
+      optimizeNames(names2, constants6) {
         if (!names2[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names2, constants5);
+          this.rhs = optimizeExpr(this.rhs, names2, constants6);
         return this;
       }
       get names() {
@@ -438,10 +438,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names2, constants5) {
+      optimizeNames(names2, constants6) {
         if (this.lhs instanceof code_1.Name && !names2[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names2, constants5);
+        this.rhs = optimizeExpr(this.rhs, names2, constants6);
         return this;
       }
       get names() {
@@ -502,8 +502,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names2, constants5) {
-        this.code = optimizeExpr(this.code, names2, constants5);
+      optimizeNames(names2, constants6) {
+        this.code = optimizeExpr(this.code, names2, constants6);
         return this;
       }
       get names() {
@@ -532,12 +532,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names2, constants5) {
+      optimizeNames(names2, constants6) {
         const { nodes } = this;
         let i2 = nodes.length;
         while (i2--) {
           const n2 = nodes[i2];
-          if (n2.optimizeNames(names2, constants5))
+          if (n2.optimizeNames(names2, constants6))
             continue;
           subtractNames(names2, n2.names);
           nodes.splice(i2, 1);
@@ -590,12 +590,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names2, constants5) {
+      optimizeNames(names2, constants6) {
         var _a4;
-        this.else = (_a4 = this.else) === null || _a4 === void 0 ? void 0 : _a4.optimizeNames(names2, constants5);
-        if (!(super.optimizeNames(names2, constants5) || this.else))
+        this.else = (_a4 = this.else) === null || _a4 === void 0 ? void 0 : _a4.optimizeNames(names2, constants6);
+        if (!(super.optimizeNames(names2, constants6) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names2, constants5);
+        this.condition = optimizeExpr(this.condition, names2, constants6);
         return this;
       }
       get names() {
@@ -618,10 +618,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names2, constants5) {
-        if (!super.optimizeNames(names2, constants5))
+      optimizeNames(names2, constants6) {
+        if (!super.optimizeNames(names2, constants6))
           return;
-        this.iteration = optimizeExpr(this.iteration, names2, constants5);
+        this.iteration = optimizeExpr(this.iteration, names2, constants6);
         return this;
       }
       get names() {
@@ -657,10 +657,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names2, constants5) {
-        if (!super.optimizeNames(names2, constants5))
+      optimizeNames(names2, constants6) {
+        if (!super.optimizeNames(names2, constants6))
           return;
-        this.iterable = optimizeExpr(this.iterable, names2, constants5);
+        this.iterable = optimizeExpr(this.iterable, names2, constants6);
         return this;
       }
       get names() {
@@ -702,11 +702,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names2, constants5) {
+      optimizeNames(names2, constants6) {
         var _a4, _b;
-        super.optimizeNames(names2, constants5);
-        (_a4 = this.catch) === null || _a4 === void 0 ? void 0 : _a4.optimizeNames(names2, constants5);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names2, constants5);
+        super.optimizeNames(names2, constants6);
+        (_a4 = this.catch) === null || _a4 === void 0 ? void 0 : _a4.optimizeNames(names2, constants6);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names2, constants6);
         return this;
       }
       get names() {
@@ -1007,7 +1007,7 @@ var require_codegen = __commonJS({
     function addExprNames(names2, from) {
       return from instanceof code_1._CodeOrName ? addNames(names2, from.names) : names2;
     }
-    function optimizeExpr(expr, names2, constants5) {
+    function optimizeExpr(expr, names2, constants6) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1022,14 +1022,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n2) {
-        const c2 = constants5[n2.str];
+        const c2 = constants6[n2.str];
         if (c2 === void 0 || names2[n2.str] !== 1)
           return n2;
         delete names2[n2.str];
         return c2;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c2) => c2 instanceof code_1.Name && names2[c2.str] === 1 && constants5[c2.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c2) => c2 instanceof code_1.Name && names2[c2.str] === 1 && constants6[c2.str] !== void 0);
       }
     }
     function subtractNames(names2, from) {
@@ -11702,8 +11702,8 @@ import { resolve as resolve6 } from "node:path";
 
 // src/files.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { constants, createWriteStream as createWriteStream2 } from "node:fs";
-import { copyFile, lstat as lstat4, rename as rename2, rm as rm5, stat as stat4 } from "node:fs/promises";
+import { constants as constants2, createWriteStream as createWriteStream2 } from "node:fs";
+import { copyFile as copyFile2, lstat as lstat4, rename as rename3, rm as rm5, stat as stat4 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { basename as basename4, dirname as dirname4, join as join8, resolve as resolve5 } from "node:path";
 import { Readable as Readable2 } from "node:stream";
@@ -12128,8 +12128,8 @@ async function sizeOf(path) {
 }
 
 // src/save.ts
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir as mkdir2, mkdtemp, readFile as readFile3, rm as rm4, stat as stat3, statfs, utimes, writeFile as writeFile2 } from "node:fs/promises";
+import { constants, createReadStream, createWriteStream } from "node:fs";
+import { copyFile, mkdir as mkdir2, mkdtemp, readFile as readFile3, rename as rename2, rm as rm4, stat as stat3, statfs, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename as basename3, dirname as dirname3, join as join7, resolve as resolve4 } from "node:path";
 import { Readable } from "node:stream";
@@ -12177,12 +12177,25 @@ var running = (pid) => {
     return err.code === "EPERM";
   }
 };
-var beingChanged = (path) => held(`${path}.lock`);
-async function held(lock) {
+var beingChanged = async (path) => await stateOf(`${path}.lock`) === "held";
+async function stateOf(lock) {
   const touched = (await stat3(lock).catch(() => null))?.mtimeMs;
-  if (touched === void 0 || touched < Date.now() - 6e4) return false;
+  if (touched === void 0) return "gone";
   const pid = Number(await readFile3(lock, "utf8").catch(() => ""));
-  return !(pid > 0) || running(pid);
+  return touched >= Date.now() - 6e4 && (!(pid > 0) || running(pid)) ? "held" : { left: `${pid}:${touched}` };
+}
+async function clear(lock, left) {
+  const aside = `${lock}.${process.pid}`;
+  try {
+    await patiently(() => rename2(lock, aside));
+  } catch (err) {
+    if (isAbsent(err)) return;
+    throw err;
+  }
+  const now = await stateOf(aside);
+  if (typeof now === "string" || now.left !== left) await copyFile(aside, lock, constants.COPYFILE_EXCL).catch(() => {
+  });
+  await patiently(() => rm4(aside, { force: true }));
 }
 async function alone(path, work, isPatient = true) {
   const lock = `${path}.lock`;
@@ -12193,10 +12206,12 @@ async function alone(path, work, isPatient = true) {
       break;
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
-      if (await held(lock)) {
+      const now = await stateOf(lock);
+      if (now === "gone") continue;
+      if (now === "held") {
         if (!isPatient) return null;
         await pause2(200);
-      } else await patiently(() => rm4(lock, { force: true }));
+      } else await clear(lock, now.left);
     }
   }
   const beat = setInterval(() => void utimes(lock, /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date()).catch(() => {
@@ -12205,7 +12220,7 @@ async function alone(path, work, isPatient = true) {
     return await work();
   } finally {
     clearInterval(beat);
-    await patiently(() => rm4(lock, { force: true }));
+    if (Number(await kept(lock).catch(() => process.pid)) === process.pid) await patiently(() => rm4(lock, { force: true }));
   }
 }
 var ownerOf = (token) => Buffer.from(parseUploadToken(token).publicKey).toString("base64url");
@@ -12437,10 +12452,10 @@ ${some2(failed)}`] : [],
         if (there && await contentHash(target) !== await contentHash(into)) {
           for (let i2 = 1; !beside; i2++) {
             const name = `${target}.before-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 16).replace("T", "-").replace(":", ".")}${i2 > 1 ? `-${i2}` : ""}`;
-            if (await copyFile(target, name, constants.COPYFILE_EXCL).then(() => true, (err) => err.code === "EEXIST" ? false : Promise.reject(err))) beside = name;
+            if (await copyFile2(target, name, constants2.COPYFILE_EXCL).then(() => true, (err) => err.code === "EEXIST" ? false : Promise.reject(err))) beside = name;
           }
         }
-        if (there) await whileStill(target, was, () => rename2(into, target), () => new Problem(`Somebody changed ${target} at this very moment, so it's left as it is. Try again.`));
+        if (there) await whileStill(target, was, () => rename3(into, target), () => new Problem(`Somebody changed ${target} at this very moment, so it's left as it is. Try again.`));
       } catch (err) {
         if (beside) await rm5(beside, { force: true });
         if (err.code !== "EEXIST") await rm5(into, { force: true });
@@ -14634,15 +14649,15 @@ ${blocks[0]}` : blocks[0]);
 import { spawn as spawn3 } from "node:child_process";
 import { randomBytes as randomBytes5 } from "node:crypto";
 import { watch } from "node:fs";
-import { copyFile as copyFile4, mkdir as mkdir5, readFile as readFile6, realpath as realpath7, rename as rename5, rm as rm9, stat as stat9, symlink, writeFile as writeFile4 } from "node:fs/promises";
+import { copyFile as copyFile5, mkdir as mkdir5, readFile as readFile6, realpath as realpath7, rename as rename6, rm as rm9, stat as stat9, symlink, writeFile as writeFile4 } from "node:fs/promises";
 import { homedir as homedir7 } from "node:os";
 import { basename as basename7, dirname as dirname8, join as join12, parse, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/sync.ts
 import { randomBytes as randomBytes4 } from "node:crypto";
-import { constants as constants4, createWriteStream as createWriteStream3 } from "node:fs";
-import { chmod as chmod2, copyFile as copyFile3, lstat as lstat5, mkdir as mkdir4, readdir as readdir5, readFile as readFile5, realpath as realpath6, rename as rename4, rm as rm8, rmdir, stat as stat8, utimes as utimes2, writeFile as writeFile3 } from "node:fs/promises";
+import { constants as constants5, createWriteStream as createWriteStream3 } from "node:fs";
+import { chmod as chmod2, copyFile as copyFile4, lstat as lstat5, mkdir as mkdir4, readdir as readdir5, readFile as readFile5, realpath as realpath6, rename as rename5, rm as rm8, rmdir, stat as stat8, utimes as utimes2, writeFile as writeFile3 } from "node:fs/promises";
 import { homedir as homedir6, hostname as hostname4 } from "node:os";
 import { basename as basename6, dirname as dirname7, extname, isAbsolute as isAbsolute4, join as join11, relative as relative5, sep as sep4 } from "node:path";
 import { Readable as Readable3, Transform } from "node:stream";
@@ -14975,8 +14990,8 @@ function together2(base, mine, theirs) {
 
 // src/store.ts
 import { createHash as createHash2, randomBytes as randomBytes3 } from "node:crypto";
-import { constants as constants2, createReadStream as createReadStream2 } from "node:fs";
-import { copyFile as copyFile2, mkdir as mkdir3, open as open3, readdir as readdir4, readFile as readFile4, rename as rename3, rm as rm7, stat as stat7, statfs as statfs2 } from "node:fs/promises";
+import { constants as constants3, createReadStream as createReadStream2 } from "node:fs";
+import { copyFile as copyFile3, mkdir as mkdir3, open as open3, readdir as readdir4, readFile as readFile4, rename as rename4, rm as rm7, stat as stat7, statfs as statfs2 } from "node:fs/promises";
 import { dirname as dirname6, join as join10 } from "node:path";
 import * as zlib from "node:zlib";
 var SMALL2 = 1024 * 1024;
@@ -15054,7 +15069,7 @@ async function openStore(dir, most = Infinity) {
     const hash2 = createHash2("sha256");
     let size2 = 0;
     try {
-      const isShared = process.platform !== "win32" && await copyFile2(path, temp, constants2.COPYFILE_FICLONE_FORCE).then(() => true, () => false);
+      const isShared = process.platform !== "win32" && await copyFile3(path, temp, constants3.COPYFILE_FICLONE_FORCE).then(() => true, () => false);
       const to = isShared ? null : await open3(temp, "wx", 384);
       try {
         for await (const chunk of createReadStream2(isShared ? temp : path, { highWaterMark: SMALL2 })) {
@@ -15070,7 +15085,7 @@ async function openStore(dir, most = Infinity) {
       if (index[name]) await rm7(temp, { force: true });
       else {
         const own2 = fresh2("file");
-        await patiently(() => rename3(temp, at2(own2)));
+        await patiently(() => rename4(temp, at2(own2)));
         note(name, [own2, 0, size2, "file"]);
       }
       return { hash: name, size: size2 };
@@ -15536,7 +15551,7 @@ async function round(of, remote, client, memory, tell, isOver) {
         await chmod2(temp, isExecutable ? mode | (mode & 292) >> 2 : mode & ~73);
       }
       if (modifiedAt) await utimes2(temp, modifiedAt, modifiedAt);
-      await whileStill(target, before?.stamp ?? "nothing", () => rename4(temp, target), () => new Touched());
+      await whileStill(target, before?.stamp ?? "nothing", () => rename5(temp, target), () => new Touched());
     } catch (err) {
       await rm8(temp, { force: true }).catch(() => {
       });
@@ -15554,7 +15569,7 @@ async function round(of, remote, client, memory, tell, isOver) {
   const others = await otherNames(of);
   const homePath = `${toPosix(await realpath6(homedir6()).catch(() => homedir6()))}/`;
   const low = (name) => isCaseBlind3 ? name.toLowerCase() : name;
-  const namesOf = (path) => [full(path), toPosix(absolute(path)), ...others.flatMap(({ from, to }) => from === "" ? [`${to}/${path}`] : low(path) === low(from) || low(path).startsWith(`${low(from)}/`) ? [`${to}${path.slice(from.length)}`] : [])];
+  const namesOf2 = (path) => [full(path), toPosix(absolute(path)), ...others.flatMap(({ from, to }) => from === "" ? [`${to}/${path}`] : low(path) === low(from) || low(path).startsWith(`${low(from)}/`) ? [`${to}${path.slice(from.length)}`] : [])];
   const repositories = new Set([...here.keys()].filter((p2) => /(?:^|\/)HEAD$/i.test(p2)).map((p2) => low(p2.slice(0, -"HEAD".length))));
   const isInRepository2 = (path) => [...repositories].some((dir) => low(path).startsWith(dir) && IN_REPOSITORY.test(path.slice(dir.length)));
   const ownFolders = new Set([...here.keys()].filter((p2) => OWN_FOLDER.test(p2)).map((p2) => low(p2.slice(0, p2.lastIndexOf("/") + 1))));
@@ -15565,19 +15580,19 @@ async function round(of, remote, client, memory, tell, isOver) {
   };
   const holds = (path, there) => {
     if (there.by === null) return null;
-    const names2 = namesOf(path);
+    const names2 = namesOf2(path);
     if (names2.some((n2) => RUNS.test(n2)) || isInRepository2(path)) return of.settings && there.auto ? null : "runs";
     if (there.auto) return null;
     if (names2.some((n2) => TELLS.test(n2))) return "tells";
     return isInOwnFolder(path) || names2.some((n2) => UNASKED.test(fromHome(n2))) ? "runs" : null;
   };
-  const held2 = /* @__PURE__ */ new Map();
+  const held = /* @__PURE__ */ new Map();
   const hold = (path, there, kind) => {
     const key = `${kind} ${there.auto} ${there.by}`;
-    held2.set(key, [...held2.get(key) ?? [], { path, there, kind }]);
+    held.set(key, [...held.get(key) ?? [], { path, there, kind }]);
   };
   const sayHeld = () => {
-    for (const all2 of held2.values()) {
+    for (const all2 of held.values()) {
       const [{ path, there, kind }] = all2.sort((a2, b2) => a2.path < b2.path ? -1 : 1);
       const why = kind === "runs" ? "programs run or obey a file like this by themselves, so it isn't put here unasked" : "your AIs would obey it, so it isn't put here until you've looked at it";
       const look2 = isPlain(full(path)) ? `npx pailsafe open "${full(path)}"${isPlain(basename6(folder2)) ? `. To have it here, add --to "${absolute(path)}"${here.has(path) ? " --replace" : ""}` : ""}` : "at https://pailsafe.com";
@@ -15659,7 +15674,7 @@ async function round(of, remote, client, memory, tell, isOver) {
     for (let i2 = 1; ; i2++) {
       const own2 = `${name}${i2 > 1 ? ` ${i2}` : ""})${kind}`;
       const beside = join11(dirname7(mine.absolute), own2);
-      const isMade = await copyFile3(mine.absolute, beside, constants4.COPYFILE_EXCL).then(() => true, (err) => err.code === "EEXIST" ? false : Promise.reject(err));
+      const isMade = await copyFile4(mine.absolute, beside, constants5.COPYFILE_EXCL).then(() => true, (err) => err.code === "EEXIST" ? false : Promise.reject(err));
       if (!isMade) continue;
       if (await contentHash(beside) !== mine.hash) {
         await rm8(beside, { force: true });
@@ -15820,8 +15835,8 @@ async function ownCopy(version2) {
   if (!its?.equals(mine)) {
     await mkdir5(dir, { recursive: true, mode: 448 });
     const temp = `${at2}.${process.pid}.tmp`;
-    await copyFile4(from, temp);
-    await patiently(() => rename5(temp, at2));
+    await copyFile5(from, temp);
+    await patiently(() => rename6(temp, at2));
   }
   await keep(versionAt, `${version2}
 `);
@@ -16292,7 +16307,7 @@ async function atLogin(version2, on) {
 
 // src/undo.ts
 import { randomInt } from "node:crypto";
-import { appendFile, chmod as chmod3, lstat as lstat6, mkdir as mkdir6, open as open4, readdir as readdir6, readFile as readFile7, readlink as readlink2, realpath as realpath8, rename as rename6, rm as rm10, rmdir as rmdir2, symlink as symlink2, writeFile as writeFile5 } from "node:fs/promises";
+import { appendFile, chmod as chmod3, lstat as lstat6, mkdir as mkdir6, open as open4, readdir as readdir6, readFile as readFile7, readlink as readlink2, realpath as realpath8, rename as rename7, rm as rm10, rmdir as rmdir2, symlink as symlink2, writeFile as writeFile5 } from "node:fs/promises";
 import { homedir as homedir8 } from "node:os";
 import { basename as basename8, dirname as dirname9, isAbsolute as isAbsolute5, join as join13, relative as relative6, resolve as resolve9, sep as sep5 } from "node:path";
 
@@ -17072,7 +17087,7 @@ async function saveTree(k2, tree) {
   const { how, bytes: small } = squeeze(bytes);
   const temp = `${treePath(k2, id)}.${process.pid}.tmp`;
   await writeFile5(temp, Buffer.concat([Buffer.from(how.padEnd(8)), small]), { mode: 384, flush: true });
-  await patiently(() => rename6(temp, treePath(k2, id)));
+  await patiently(() => rename7(temp, treePath(k2, id)));
   return id;
 }
 async function readTree(k2, id) {
@@ -17208,8 +17223,8 @@ async function didOf(k2, t2) {
     }
   });
   const files = [...new Set(steps.flatMap((s2) => s2 === 1 ? [] : s2))];
-  const real2 = await Promise.all(files.map(async (f2) => [f2, await whereReally(f2)]));
-  return { files: real2.map(([f2, at2]) => inside2(at2, k2.folder) ? toPosix(relative6(k2.folder, at2)) : f2), isRunning: steps.includes(1) };
+  const real2 = await Promise.all(files.map(whereReally));
+  return { files: real2.map((at2) => inside2(at2, k2.folder) ? toPosix(relative6(k2.folder, at2)) : at2), isRunning: steps.includes(1) };
 }
 var touchedAt = async (session) => (await lstat6(nowPath(session)).catch(() => null))?.mtimeMs;
 async function lastStep(t2) {
@@ -17383,8 +17398,10 @@ async function namedOutside(command, cwd, folder2) {
     if (!w2 || w2.length > 1e3 || w2.startsWith("-") || /^[\\/]{2}/.test(w2)) continue;
     const own2 = isWindows4 ? w2.replace(/^(?:\/mnt)?\/([a-z])(?=\/|$)/i, "$1:/") : w2;
     const path = /^~(?=$|[\\/])/.test(own2) ? join13(homedir8(), own2.slice(1)) : resolve9(cwd, own2);
-    if (inside2(path, folder2) || inside2(folder2, path) || isTooWide(path) || SYSTEM.test(path)) continue;
-    if (await isThere(path)) found.add(path);
+    if (isTooWide(path) || SYSTEM.test(path)) continue;
+    for (const at2 of await namesOf(path)) {
+      if (![path, at2].some((p2) => inside2(p2, folder2) || inside2(folder2, p2)) && !isTooWide(at2) && !SYSTEM.test(at2) && await isThere(at2)) found.add(at2);
+    }
   }
   return [...found].filter((p2) => ![...found].some((other) => other !== p2 && inside2(p2, other))).slice(0, 20);
 }
@@ -17394,7 +17411,9 @@ async function undoBefore(input2, ai) {
   const cwd = resolve9(input2.cwd ?? ".");
   const { files, command } = nextStep(input2);
   const paths = files.map((f2) => resolve9(cwd, f2));
-  if (paths.some(isAboutPail) || risk(command) !== "none" && isAboutPail(command)) {
+  const real2 = await Promise.all(paths.map(whereReally));
+  const own2 = await Promise.all([stateDir(), configDir()].map(whereReally));
+  if (paths.some(isAboutPail) || real2.some((p2) => own2.some((dir) => inside2(p2, dir))) || risk(command) !== "none" && isAboutPail(command)) {
     return { ask: "This would change Pail's own files on this computer. They hold what's needed to undo what AIs did here." };
   }
   let now = await readNow(session);
@@ -17408,7 +17427,6 @@ async function undoBefore(input2, ai) {
   if (!now.isReady || !now.folder) now = await begin(input2, ai, now);
   const folder2 = now.folder;
   const level = paths.length > 0 ? "some" : risk(command);
-  const real2 = await Promise.all(paths.map(whereReally));
   const reachesOut = paths.length > 0 ? now.isNamedOnly || real2.some((p2) => !inside2(p2, folder2)) : level === "high";
   if (!reachesOut && level !== "high") return;
   await withKept(folder2, async (k2) => {
@@ -17419,7 +17437,7 @@ async function undoBefore(input2, ai) {
       const { id: tree } = await look(k2);
       if (tree !== (turn.checks.at(-1)?.tree ?? turn.before)) turn.checks = [...turn.checks, { id: newId(idsIn(k2.journal)), at: (/* @__PURE__ */ new Date()).toISOString(), command: plain(command, 100).replace(/\s+/g, " "), tree }].slice(-50);
     }
-    const about4 = paths.length > 0 ? paths.filter((_2, i2) => isOnlyNamed || !inside2(real2[i2], folder2)) : await namedOutside(command, cwd, isOnlyNamed ? stateDir() : folder2);
+    const about4 = paths.length > 0 ? (await Promise.all(paths.map(namesOf))).flat().filter((p2) => isOnlyNamed || !inside2(p2, folder2)) : await namedOutside(command, cwd, isOnlyNamed ? stateDir() : folder2);
     for (const at2 of about4) {
       const info = await lstat6(at2).catch(() => null);
       if (!info?.isDirectory()) {
@@ -17441,6 +17459,11 @@ async function whereReally(path) {
     if (real2 !== null) return join13(real2, relative6(at2, path));
     if (dirname9(at2) === at2) return path;
   }
+}
+async function namesOf(path) {
+  const [real2, way] = await Promise.all([whereReally(path), whereReally(dirname9(path))]);
+  const at2 = join13(way, basename8(path));
+  return at2 !== real2 && (await lstat6(at2).catch(() => null))?.isSymbolicLink() ? [at2, real2] : [real2];
 }
 async function tidy2(k2) {
   const isOld = (t2) => Date.parse(t2.at) < Date.now() - KEEP_MS2;
@@ -17651,7 +17674,7 @@ async function recase(folder2, path) {
     const names2 = await readdir6(at2);
     const name = names2.includes(part) ? part : names2.find((n2) => n2.toLowerCase() === part.toLowerCase());
     if (name === void 0) return;
-    if (name !== part) await patiently(() => rename6(join13(at2, name), join13(at2, part)));
+    if (name !== part) await patiently(() => rename7(join13(at2, name), join13(at2, part)));
     at2 = join13(at2, part);
   }
 }
@@ -17713,7 +17736,7 @@ async function undo(at2, { id, since = false, files = [], anyway = false } = {},
       if (last2.size > 0) throw new Problem(`More than one session has changed things here in the last hour, so say which of these is meant, by its name. Nothing has been undone yet.
 ${[first.turn, ...last2.values()].map((t2) => `  ${t2.id}  ${minute2(t2.at)}, ${t2.ai}: ${titleOf(t2)}`).join("\n")}`);
     }
-    const only = files.map((f2) => resolve9(at2, f2));
+    const only = (await Promise.all(files.map((f2) => namesOf(resolve9(at2, f2))))).flat();
     const isAskedFor = (p2) => only.length === 0 || only.some((o2) => inside2(absolute(p2), o2));
     const finders = steps.map(({ turn, before, after: after2, theirs }) => ({ turn, theirs: new Set([...theirs].map(one)), before: finder(before), after: finder(after2) }));
     const touched = [...new Map(steps.flatMap(pathsOf).filter(isAskedFor).sort().map((p2) => [one(p2), p2])).values()].map((p2) => {
@@ -17846,7 +17869,7 @@ ${[first.turn, ...last2.values()].map((t2) => `  ${t2.id}  ${minute2(t2.at)}, ${
               await writeFile5(temp, await k2.store.read(h2), { flag: "wx", mode: m2 === void 0 ? 438 : 384 });
               if (m2 !== void 0) await chmod3(temp, m2);
             }
-            await whileStill(target, stamp, () => rename6(temp, target), touchedNow);
+            await whileStill(target, stamp, () => rename7(temp, target), touchedNow);
           } catch (err) {
             await rm10(temp, { force: true }).catch(() => {
             });
@@ -47516,7 +47539,7 @@ var StdioServerTransport = class {
 };
 
 // src/searching.ts
-import { mkdir as mkdir7, readFile as readFile8, rename as rename7, rm as rm12, writeFile as writeFile7 } from "node:fs/promises";
+import { mkdir as mkdir7, readFile as readFile8, rename as rename8, rm as rm12, writeFile as writeFile7 } from "node:fs/promises";
 import { dirname as dirname11, join as join15 } from "node:path";
 import { deflateRawSync as deflateRawSync2, inflateRawSync as inflateRawSync2 } from "node:zlib";
 
@@ -47663,7 +47686,7 @@ async function keepTexts(library, key, texts) {
   const temp = `${path}.${process.pid}.tmp`;
   try {
     await writeFile7(temp, await wrap(deflateRawSync2(utf8(JSON.stringify([...texts])), { level: 1 }), key, LABEL), { mode: 384 });
-    await patiently(() => rename7(temp, path));
+    await patiently(() => rename8(temp, path));
   } catch (err) {
     await rm12(temp, { force: true }).catch(() => {
     });
@@ -48062,6 +48085,7 @@ async function main() {
     case "changes":
       return console.log(await changes(values.in ?? ".", first));
     case "undo":
+      if (rest2.length > 1) throw new Problem(`One name at a time, so nothing has been undone. For only some of its files: pailsafe undo ${first} --only "${rest2[1]}"`);
       if (first === "on" || first === "off") return console.log(await turnUndo(first === "on"));
       return console.log(await undo(values.in ?? ".", { id: first, since: values.since, files: values.only, anyway: values.anyway }));
     case "files":

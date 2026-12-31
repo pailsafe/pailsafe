@@ -7,15 +7,15 @@
 
 import { createContentHasher } from "./crypto";
 import { BLANK_PNG, createDepositClient, depositFiles, FileChangedError, fetchPut, PailApiError, parseUploadToken, type SourceFile } from "./upload";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
+import { constants, createReadStream, createWriteStream } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { stateDir } from "./config";
 import { mapLimit, scanFolder, type SyncedFile } from "./folder";
-import { keep, kept, patiently, pause } from "./keep";
+import { isAbsent, keep, kept, patiently, pause } from "./keep";
 import { readProject, type Project } from "./project";
 import type { Rule } from "./rules";
 
@@ -87,14 +87,27 @@ const running = (pid: number) => {
 };
 
 /** Whether a program on this computer is at work on the file at `path` right now (`alone`). */
-export const beingChanged = (path: string) => held(`${path}.lock`);
+export const beingChanged = async (path: string) => (await stateOf(`${path}.lock`)) === "held";
 
-/** Whether a program that's still running holds this lock. One left by a program that was stopped doesn't count. */
-async function held(lock: string) {
+/** About a lock: it's gone, or somebody's at work, or whoever made it was stopped before the end. Then it says which one it was. */
+async function stateOf(lock: string): Promise<"gone" | "held" | { left: string }> {
   const touched = (await stat(lock).catch(() => null))?.mtimeMs;
-  if (touched === undefined || touched < Date.now() - 60_000) return false;
+  if (touched === undefined) return "gone";
   const pid = Number(await readFile(lock, "utf8").catch(() => ""));
-  return !(pid > 0) || running(pid);
+  return touched >= Date.now() - 60_000 && (!(pid > 0) || running(pid)) ? "held" : { left: `${pid}:${touched}` };
+}
+/** Takes away a lock that was left behind. Somebody else can have done that since, and made one of their own: that one goes back. */
+async function clear(lock: string, left: string) {
+  const aside = `${lock}.${process.pid}`;
+  try {
+    await patiently(() => rename(lock, aside));
+  } catch (err) {
+    if (isAbsent(err)) return;
+    throw err;
+  }
+  const now = await stateOf(aside);
+  if (typeof now === "string" || now.left !== left) await copyFile(aside, lock, constants.COPYFILE_EXCL).catch(() => {});
+  await patiently(() => rm(aside, { force: true }));
 }
 
 /**
@@ -114,10 +127,12 @@ export async function alone<T>(path: string, work: () => Promise<T>, isPatient =
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (await held(lock)) {
+      const now = await stateOf(lock);
+      if (now === "gone") continue;
+      if (now === "held") {
         if (!isPatient) return null;
         await pause(200);
-      } else await patiently(() => rm(lock, { force: true }));
+      } else await clear(lock, now.left);
     }
   }
   const beat = setInterval(() => void utimes(lock, new Date(), new Date()).catch(() => {}), 10_000);
@@ -125,7 +140,8 @@ export async function alone<T>(path: string, work: () => Promise<T>, isPatient =
     return await work();
   } finally {
     clearInterval(beat);
-    await patiently(() => rm(lock, { force: true }));
+    // Unless this computer slept for so long that somebody else took over.
+    if (Number(await kept(lock).catch(() => process.pid)) === process.pid) await patiently(() => rm(lock, { force: true }));
   }
 }
 

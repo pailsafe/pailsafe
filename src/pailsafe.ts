@@ -163,6 +163,7 @@ async function main() {
     case "changes":
       return console.log(await changes(values.in ?? ".", first));
     case "undo":
+      if (rest.length > 1) throw new Problem(`One name at a time, so nothing has been undone. For only some of its files: pailsafe undo ${first} --only "${rest[1]}"`);
       if (first === "on" || first === "off") return console.log(await turnUndo(first === "on"));
       return console.log(await undo(values.in ?? ".", { id: first, since: values.since, files: values.only, anyway: values.anyway }));
     case "files":

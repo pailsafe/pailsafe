@@ -416,8 +416,8 @@ async function didOf(k: Kept, t: Turn): Promise<Did> {
     }
   });
   const files = [...new Set(steps.flatMap((s) => (s === 1 ? [] : s)))];
-  const real = await Promise.all(files.map(async (f) => [f, await whereReally(f)] as const));
-  return { files: real.map(([f, at]) => (inside(at, k.folder) ? toPosix(relative(k.folder, at)) : f)), isRunning: steps.includes(1) };
+  const real = await Promise.all(files.map(whereReally));
+  return { files: real.map((at) => (inside(at, k.folder) ? toPosix(relative(k.folder, at)) : at)), isRunning: steps.includes(1) };
 }
 const touchedAt = async (session: string) => (await lstat(nowPath(session)).catch(() => null))?.mtimeMs;
 /** Until when an AI was at work on a request that nobody said the end of. */
@@ -623,8 +623,10 @@ async function namedOutside(command: string, cwd: string, folder: string) {
     if (!w || w.length > 1_000 || w.startsWith("-") || /^[\\/]{2}/.test(w)) continue;
     const own = isWindows ? w.replace(/^(?:\/mnt)?\/([a-z])(?=\/|$)/i, "$1:/") : w;
     const path = /^~(?=$|[\\/])/.test(own) ? join(homedir(), own.slice(1)) : resolve(cwd, own);
-    if (inside(path, folder) || inside(folder, path) || isTooWide(path) || SYSTEM.test(path)) continue;
-    if (await isThere(path)) found.add(path);
+    if (isTooWide(path) || SYSTEM.test(path)) continue;
+    for (const at of await namesOf(path)) {
+      if (![path, at].some((p) => inside(p, folder) || inside(folder, p)) && !isTooWide(at) && !SYSTEM.test(at) && (await isThere(at))) found.add(at);
+    }
   }
   return [...found].filter((p) => ![...found].some((other) => other !== p && inside(p, other))).slice(0, 20);
 }
@@ -640,7 +642,9 @@ export async function undoBefore(input: UndoInput, ai: string): Promise<{ ask: s
   const cwd = resolve(input.cwd ?? ".");
   const { files, command } = nextStep(input);
   const paths = files.map((f) => resolve(cwd, f));
-  if (paths.some(isAboutPail) || (risk(command) !== "none" && isAboutPail(command))) {
+  const real = await Promise.all(paths.map(whereReally));
+  const own = await Promise.all([stateDir(), configDir()].map(whereReally));
+  if (paths.some(isAboutPail) || real.some((p) => own.some((dir) => inside(p, dir))) || (risk(command) !== "none" && isAboutPail(command))) {
     return { ask: "This would change Pail's own files on this computer. They hold what's needed to undo what AIs did here." };
   }
   let now = await readNow(session);
@@ -654,7 +658,6 @@ export async function undoBefore(input: UndoInput, ai: string): Promise<{ ask: s
   if (!now.isReady || !now.folder) now = await begin(input, ai, now);
   const folder = now.folder!;
   const level = paths.length > 0 ? "some" : risk(command);
-  const real = await Promise.all(paths.map(whereReally));
   const reachesOut = paths.length > 0 ? now.isNamedOnly || real.some((p) => !inside(p, folder)) : level === "high";
   if (!reachesOut && level !== "high") return;
   await withKept(folder, async (k) => {
@@ -666,7 +669,7 @@ export async function undoBefore(input: UndoInput, ai: string): Promise<{ ask: s
       if (tree !== (turn.checks.at(-1)?.tree ?? turn.before)) turn.checks = [...turn.checks, { id: newId(idsIn(k.journal)), at: new Date().toISOString(), command: plain(command, 100).replace(/\s+/g, " "), tree }].slice(-50);
     }
     // What's in the project has been noted with the rest of it.
-    const about = paths.length > 0 ? paths.filter((_, i) => isOnlyNamed || !inside(real[i]!, folder)) : await namedOutside(command, cwd, isOnlyNamed ? stateDir() : folder);
+    const about = paths.length > 0 ? (await Promise.all(paths.map(namesOf))).flat().filter((p) => isOnlyNamed || !inside(p, folder)) : await namedOutside(command, cwd, isOnlyNamed ? stateDir() : folder);
     for (const at of about) {
       const info = await lstat(at).catch(() => null);
       if (!info?.isDirectory()) {
@@ -689,6 +692,17 @@ async function whereReally(path: string): Promise<string> {
     if (real !== null) return join(real, relative(at, path));
     if (dirname(at) === at) return path;
   }
+}
+
+/**
+ * What a name leads to, by the one name that it really has: somebody can have come through a link,
+ * or by one of Windows' short names, and then the same file would seem to be two. A link itself
+ * is one more, because a command can take that away as well.
+ */
+async function namesOf(path: string): Promise<string[]> {
+  const [real, way] = await Promise.all([whereReally(path), whereReally(dirname(path))]);
+  const at = join(way, basename(path));
+  return at !== real && (await lstat(at).catch(() => null))?.isSymbolicLink() ? [at, real] : [real];
 }
 
 /** Lets go of what's old, or too much. */
@@ -1009,7 +1023,7 @@ export async function undo(at: string, { id, since = false, files = [], anyway =
       }
       if (last.size > 0) throw new Problem(`More than one session has changed things here in the last hour, so say which of these is meant, by its name. Nothing has been undone yet.\n${[first.turn, ...last.values()].map((t) => `  ${t.id}  ${minute(t.at)}, ${t.ai}: ${titleOf(t)}`).join("\n")}`);
     }
-    const only = files.map((f) => resolve(at, f));
+    const only = (await Promise.all(files.map((f) => namesOf(resolve(at, f))))).flat();
     const isAskedFor = (p: string) => only.length === 0 || only.some((o) => inside(absolute(p), o));
     const finders = steps.map(({ turn, before, after, theirs }) => ({ turn, theirs: new Set([...theirs].map(one)), before: finder(before), after: finder(after) }));
     const touched = [...new Map(steps.flatMap(pathsOf).filter(isAskedFor).sort().map((p) => [one(p), p])).values()].map((p) => {
