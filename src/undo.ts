@@ -17,7 +17,7 @@ import { createTwoFilesPatch, diffLines } from "diff";
 import { configDir, isScripted, Problem, stateDir } from "./config";
 import { mapLimit, toPosix } from "./folder";
 import { git } from "./git";
-import { isAbsent, keep, kept, lookAt, patiently, whileStill } from "./keep";
+import { isAbsent, keep, kept, lookAt, patiently, secondNameOf, whileStill } from "./keep";
 import { plain, projectOf } from "./notes";
 import { readProject, TooMany } from "./project";
 import { nextStep, risk, type Asked } from "./risk";
@@ -207,8 +207,9 @@ const withKept = <T>(folder: string, work: (k: Kept) => Promise<T>) =>
     // Whoever was undoing something isn't there any more, or this would still be waiting.
     for (const t of k.journal.turns.filter((t) => t.goal !== undefined)) {
       try {
-        const wanted = [...Object.keys((await readTree(k, t.goal!)).files).map((p) => join(folder, p)), ...Object.keys(t.outside)];
-        await mapLimit(wanted, 32, (p) => rm(besideFor(p, t.id), { force: true }).catch(() => {}));
+        const paths = new Set((await Promise.all([t.before, t.goal!].map((id) => readTree(k, id)))).flatMap((tree) => Object.keys(tree.files)));
+        const all = [...[...paths].map((p) => join(folder, p)), ...Object.keys(t.outside)];
+        await mapLimit(all, 32, (p) => Promise.all([besideFor(p, t.id), secondNameOf(p)].map((left) => rm(left, { force: true }).catch(() => {}))));
         await closeUndo(k, t, (await look(k)).tree);
       } catch (err) {
         if (!(err instanceof Problem)) throw err;

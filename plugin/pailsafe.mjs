@@ -11411,9 +11411,10 @@ async function lookAt(path) {
     return isAbsent(err) ? "nothing" : "other";
   }
 }
+var secondNameOf = (path) => join(dirname(path), `.pail-${createHash("sha256").update(basename(path)).digest("hex").slice(0, 12)}.tmp`);
 async function whileStill(path, was, work, changed) {
   if (await lookAt(path) !== was) throw changed();
-  const second = join(dirname(path), `.pail-${createHash("sha256").update(basename(path)).digest("hex").slice(0, 12)}.tmp`);
+  const second = secondNameOf(path);
   const isFile = was.includes(":");
   if (isFile) await rm(second, { force: true }).catch(() => {
   });
@@ -17082,9 +17083,10 @@ var withKept = (folder2, work) => alone(join14(undoDir(), keyOfFolder(folder2), 
   const k2 = await openKept(folder2);
   for (const t2 of k2.journal.turns.filter((t3) => t3.goal !== void 0)) {
     try {
-      const wanted = [...Object.keys((await readTree(k2, t2.goal)).files).map((p2) => join14(folder2, p2)), ...Object.keys(t2.outside)];
-      await mapLimit(wanted, 32, (p2) => rm10(besideFor(p2, t2.id), { force: true }).catch(() => {
-      }));
+      const paths = new Set((await Promise.all([t2.before, t2.goal].map((id) => readTree(k2, id)))).flatMap((tree) => Object.keys(tree.files)));
+      const all2 = [...[...paths].map((p2) => join14(folder2, p2)), ...Object.keys(t2.outside)];
+      await mapLimit(all2, 32, (p2) => Promise.all([besideFor(p2, t2.id), secondNameOf(p2)].map((left) => rm10(left, { force: true }).catch(() => {
+      }))));
       await closeUndo(k2, t2, (await look(k2)).tree);
     } catch (err) {
       if (!(err instanceof Problem)) throw err;

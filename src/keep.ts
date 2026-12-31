@@ -39,6 +39,8 @@ export async function lookAt(path: string) {
     return isAbsent(err) ? "nothing" : "other";
   }
 }
+/** What `whileStill` calls a file as well for as long as it takes. A program that's stopped halfway leaves it there. */
+export const secondNameOf = (path: string) => join(dirname(path), `.pail-${createHash("sha256").update(basename(path)).digest("hex").slice(0, 12)}.tmp`);
 /**
  * Replaces or takes away a file, as long as it's still what it was when somebody looked.
  * A program that has it open can keep this waiting for seconds, and save it in that
@@ -48,7 +50,7 @@ export async function lookAt(path: string) {
  */
 export async function whileStill<T>(path: string, was: string, work: () => Promise<T>, changed: () => Error): Promise<T> {
   if ((await lookAt(path)) !== was) throw changed();
-  const second = join(dirname(path), `.pail-${createHash("sha256").update(basename(path)).digest("hex").slice(0, 12)}.tmp`);
+  const second = secondNameOf(path);
   const isFile = was.includes(":");
   // From the last time, if the file was still in use when that gave up.
   if (isFile) await rm(second, { force: true }).catch(() => {});
